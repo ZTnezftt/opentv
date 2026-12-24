@@ -78,6 +78,8 @@ const optionalBodies = new Set([
   '/projects/:id/canvases/:cid/media-health', '/providers/:id/test',
   '/projects/:id/export', '/jobs/:jid/cancel', '/templates/refresh', '/account/logout', '/local-h3/stop',
   '/agents/:id/inspect', '/projects/:id/video-orders/:orderId/recover',
+  '/projects/:id/global-assets/reconcile',
+  '/projects/:id/global-assets/looks/:lookId/acknowledge',
   '/projects/:id/canvases/:cid/nodes/:nid/takes/:index',
   ...['stop', 'undo-deletion', 'abort', 'queue/:qid/send', 'compact'].map(action =>
     '/projects/:id/agent/sessions/:sid/' + action),
@@ -87,6 +89,7 @@ export const multipartRoutes: ReadonlySet<string> = new Set([
   'POST /file-transcription',
   'POST /remake/adapt/analyze',
   'POST /remake/adapt/:analysisId/upload-cast',
+  'POST /projects/:id/global-assets/assets/:assetId/image',
 ]);
 
 export function hasEmptyBody(c: Context) {

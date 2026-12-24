@@ -182,6 +182,7 @@ import { lazyInteractive, mountLazyInteractive } from './interactive/lazy.ts';
 import { HttpJobs, archiveDisposition, operationFailure, type JobLimits } from './workflows/http-jobs.ts';
 import { editorDimensions, editorRenderSettings } from './workflows/editor-render.ts';
 import { NodeValidationError, WorkflowExecutor } from './workflows/executor.ts';
+import { registerGlobalAssetsRoutes } from './global-assets/routes.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 
@@ -3428,6 +3429,7 @@ export async function createServer(
     c.header('Cache-Control', 'no-store');
     return c.json(await getOpenTvPricingConfig({ locale: c.req.query('locale'), forceRefresh: c.req.query('refresh') !== 'false' && c.req.query('refresh') !== '0', onFailure: failure('pricing_sync') }));
   });
+  registerGlobalAssetsRoutes(api, { store, canAccessProject: canReadProject });
   app.route(standaloneApiPrefix, api);
   app.route(hostedApiPrefix, api);
   // Keep the transcribe handler after the API wildcard so the guard sees its registered route last.

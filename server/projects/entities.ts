@@ -11,6 +11,7 @@ import type {
 import { MissingProviderCredentialsError } from '../providers/errors.ts';
 import { LinkError } from '../providers/link.ts';
 import { emitEvent } from '../events.ts';
+import { GlobalAssetStore } from '../global-assets/store.ts';
 import type { ProviderGatewayLike } from '../workflows/executor.ts';
 import { CanvasRevisionConflictError, type ProjectStore, readJsonFile, writeJsonAtomic } from './store.ts';
 
@@ -323,27 +324,37 @@ ${sourceText}
     }
   }
 
-  if (hasLibrary && opts.createMaterialPresets !== false) {
-    const existingMaterials = await store.listMaterials('character');
-    for (const ent of merged.filter((e) => e.kind === 'character')) {
-      const exists = existingMaterials.some(
-        (m) => m.name.toLowerCase() === ent.name.toLowerCase(),
+  if (opts.createMaterialPresets !== false) {
+    const globalStore = new GlobalAssetStore(project.rootDir);
+    const existingAssets = await globalStore.listAssets();
+    for (const ent of merged) {
+      const existing = existingAssets.find(
+        (a) =>
+          a.id === ent.id ||
+          (a.tier === ent.kind && a.name.toLowerCase() === ent.name.toLowerCase()),
       );
-      if (!exists) {
+      if (!existing) {
         opts.signal?.throwIfAborted();
-        await store.createUserMaterial({
-          category: 'character',
+        await globalStore.upsertAsset({
+          id: ent.id,
+          tier: ent.kind,
+          ...(ent.kind === 'character' ? { roleLevel: 'lead' as const } : {}),
           name: ent.name,
-          nameEn: ent.name,
           description: ent.description,
-          promptSnippet: ent.visualPrompt,
-          tags: ['角色提取', ent.voiceId ?? 'Zephyr'],
-          aspectHint: project.aspectRatio,
-          characterSheet: {
-            appearance: ent.description,
-            wardrobe: ent.visualPrompt,
-            voiceStyle: ent.voiceId,
-          },
+          // Seed editable anchorPrompt from extracted visualPrompt (no image yet -> [待补图]).
+          anchorPrompt: ent.visualPrompt,
+          refImages: [],
+          source: 'user',
+        });
+      } else if (!existing.anchorPrompt && ent.visualPrompt) {
+        // Fill anchorPrompt only if user hasn't set one; preserve existing refImages.
+        opts.signal?.throwIfAborted();
+        await globalStore.upsertAsset({
+          id: existing.id,
+          tier: existing.tier,
+          name: existing.name,
+          description: existing.description || ent.description,
+          anchorPrompt: ent.visualPrompt,
         });
       }
     }
