@@ -161,6 +161,27 @@ export function GlobalAssetsView() {
   const [assets, setAssets] = useState<GlobalAsset[]>([]);
   const [looks, setLooks] = useState<GlobalLook[]>([]);
   const [derived, setDerived] = useState<GlobalAssetDerived>(EMPTY_DERIVED);
+  const [usage, setUsage] = useState<{
+    usageByAssetId: Record<string, Array<{
+      canvasId: string;
+      canvasName: string;
+      nodeId: string;
+      label: string;
+      nodeType: string;
+      hasOutput: boolean;
+      stale: boolean;
+    }>>;
+    usageByLookId: Record<string, Array<{
+      canvasId: string;
+      canvasName: string;
+      nodeId: string;
+      label: string;
+      nodeType: string;
+      hasOutput: boolean;
+      stale: boolean;
+    }>>;
+    staleNodeCount: number;
+  }>({ usageByAssetId: {}, usageByLookId: {}, staleNodeCount: 0 });
 
   const [tierFilter, setTierFilter] = useState<'all' | AssetTier>('all');
   const [query, setQuery] = useState('');
@@ -204,11 +225,24 @@ export function GlobalAssetsView() {
       setLoadError(null);
     }
     try {
-      const res = await apiFetch(baseEndpoint(projectId));
+      const [res, usageRes] = await Promise.all([
+        apiFetch(baseEndpoint(projectId)),
+        apiFetch(`${baseEndpoint(projectId)}/usage`).catch(() => null),
+      ]);
       const data = await readJson<LibrarySnapshot>(res);
       setAssets(Array.isArray(data.assets) ? data.assets : []);
       setLooks(Array.isArray(data.looks) ? data.looks : []);
       setDerived(data.derived ?? EMPTY_DERIVED);
+      if (usageRes && usageRes.ok) {
+        const usageData = await usageRes.json().catch(() => null);
+        if (usageData && typeof usageData === 'object') {
+          setUsage({
+            usageByAssetId: usageData.usageByAssetId ?? {},
+            usageByLookId: usageData.usageByLookId ?? {},
+            staleNodeCount: Number(usageData.staleNodeCount ?? 0),
+          });
+        }
+      }
       setLoadError(null);
     } catch (err) {
       const msg = err instanceof Error ? err.message : '加载项目资产库失败';
@@ -503,6 +537,24 @@ export function GlobalAssetsView() {
       pushToast(patch.isDefault ? '已设为默认' : '已定稿', 'success');
     } catch (err) {
       pushToast(err instanceof Error ? err.message : '更新失败', 'error');
+    } finally {
+      setBusyLookId(null);
+    }
+  };
+
+  const handleAcknowledgeLook = async (look: GlobalLook) => {
+    if (!projectId || busyLookId) return;
+    setBusyLookId(look.id);
+    try {
+      const res = await apiFetch(
+        `${baseEndpoint(projectId)}/looks/${encodeURIComponent(look.id)}/acknowledge`,
+        { method: 'POST' },
+      );
+      await readJson(res);
+      await fetchLibrary(true);
+      pushToast(`已确认沿用「${look.name}」旧图`, 'success');
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : '操作失败', 'error');
     } finally {
       setBusyLookId(null);
     }
@@ -947,6 +999,18 @@ export function GlobalAssetsView() {
                         </div>
 
                         <div className="otv-library-look-actions">
+                          {isStale && (
+                            <Button
+                              type="button"
+                              variant="secondary"
+                              size="xs"
+                              disabled={busy}
+                              data-testid={`library-ack-look-${look.id}`}
+                              onClick={() => void handleAcknowledgeLook(look)}
+                            >
+                              沿用旧图
+                            </Button>
+                          )}
                           {look.status !== 'confirmed' && (
                             <Button
                               type="button"
@@ -987,6 +1051,54 @@ export function GlobalAssetsView() {
                 </div>
               )}
             </div>
+
+            {(() => {
+              const directRefs = usage.usageByAssetId[selectedAsset.id] ?? [];
+              const lookRefs = selectedLooks.flatMap((l) => usage.usageByLookId[l.id] ?? []);
+              const seen = new Set<string>();
+              const combined = [...directRefs, ...lookRefs].filter((item) => {
+                const k = `${item.canvasId}:${item.nodeId}`;
+                if (seen.has(k)) return false;
+                seen.add(k);
+                return true;
+              });
+              return (
+                <div className="otv-library-section" data-testid="library-canvas-usage">
+                  <div className="otv-library-section-head">
+                    <span className="otv-library-section-title">
+                      画布引用（{combined.length}）
+                    </span>
+                  </div>
+                  {combined.length === 0 ? (
+                    <div className="otv-library-hint-row">暂无画布分镜节点引用此资产</div>
+                  ) : (
+                    <div className="otv-library-look-list">
+                      {combined.map((item) => (
+                        <div key={`${item.canvasId}:${item.nodeId}`} className="otv-library-look-item">
+                          <div className="otv-library-look-head">
+                            <div style={{ minWidth: 0 }}>
+                              <div className="otv-library-look-name">{item.label}</div>
+                              <div className="otv-library-look-desc">
+                                {item.canvasName} · {item.nodeType === 'video' ? 'L3 视频' : 'L2 首帧'}
+                              </div>
+                            </div>
+                            <div className="otv-library-look-badges">
+                              {item.stale ? (
+                                <span className="otv-badge" style={{ color: 'var(--otv-warning)' }}>待处理</span>
+                              ) : item.hasOutput ? (
+                                <span className="otv-badge otv-badge-success">已生成</span>
+                              ) : (
+                                <span className="otv-badge">未生成</span>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
 
             <div className="otv-library-danger-zone">
               {confirmDeleteAsset ? (

@@ -142,6 +142,126 @@ export function registerGlobalAssetsRoutes(app: Hono, deps: GlobalAssetsRouteDep
     });
   });
 
+  // GET /api/projects/:id/global-assets/usage
+  app.get('/projects/:id/global-assets/usage', async (c) => {
+    const resolved = await resolveStore(c);
+    if (!resolved) return c.notFound();
+    const { projectId, gaStore } = resolved;
+
+    const usageByAssetId: Record<string, Array<{
+      canvasId: string;
+      canvasName: string;
+      nodeId: string;
+      label: string;
+      nodeType: string;
+      hasOutput: boolean;
+      stale: boolean;
+    }>> = {};
+    const usageByLookId: typeof usageByAssetId = {};
+
+    const pushUnique = (
+      map: typeof usageByAssetId,
+      key: string,
+      entry: {
+        canvasId: string;
+        canvasName: string;
+        nodeId: string;
+        label: string;
+        nodeType: string;
+        hasOutput: boolean;
+        stale: boolean;
+      },
+    ) => {
+      const list = (map[key] ??= []);
+      if (!list.some(item => item.canvasId === entry.canvasId && item.nodeId === entry.nodeId)) {
+        list.push(entry);
+      }
+    };
+
+    if (!existsSync(gaStore.indexPath)) {
+      return c.json({ ok: true, projectId, usageByAssetId, usageByLookId, staleNodeCount: 0 });
+    }
+
+    const index = await gaStore.readIndex();
+    const assetVersionById = new Map(index.assets.map(a => [a.id, a.version]));
+    const lookVersionById = new Map(index.looks.map(l => [l.id, l.version]));
+    const canvases = await deps.store.listCanvases(projectId).catch(() => []);
+    const staleNodeKeys = new Set<string>();
+
+    for (const meta of canvases) {
+      const canvas = await deps.store.getCanvas(projectId, meta.id).catch(() => undefined);
+      if (!canvas) continue;
+      const nodesById = new Map(canvas.nodes.map(n => [n.id, n]));
+
+      for (const node of canvas.nodes) {
+        const slots = (node.data.globalAssetSlots ?? []) as Array<{ assetId?: string; lookId?: string }>;
+        const snap = node.data.globalAssetSnapshot as
+          | { assetVersions?: Record<string, number>; lookVersions?: Record<string, number>; keyframeTakeId?: string }
+          | undefined;
+        const hasOutput = Boolean(node.data.outputAssets?.length);
+
+        let isNodeStale = false;
+        if (hasOutput && node.type === 'image' && snap) {
+          for (const [id, ver] of Object.entries(snap.lookVersions ?? {})) {
+            const cur = lookVersionById.get(id);
+            if (cur === undefined || cur > ver) isNodeStale = true;
+          }
+          for (const [id, ver] of Object.entries(snap.assetVersions ?? {})) {
+            const cur = assetVersionById.get(id);
+            if (cur === undefined || cur > ver) isNodeStale = true;
+          }
+        }
+        if (hasOutput && node.type === 'video' && typeof node.data.sourceKeyframeTakeId === 'string') {
+          const incoming = canvas.edges.filter(e => e.target === node.id);
+          const preferred =
+            incoming.find(e => e.targetHandle === 'first_frame') ??
+            incoming.find(e => {
+              const src = nodesById.get(e.source);
+              return src?.type === 'image' && e.targetHandle !== 'end_frame' && e.targetHandle !== 'last_frame';
+            });
+          const srcNode = preferred ? nodesById.get(preferred.source) : undefined;
+          const currentTake =
+            (srcNode?.data.globalAssetSnapshot as { keyframeTakeId?: string } | undefined)?.keyframeTakeId ??
+            srcNode?.data.outputAssets?.[0]?.id;
+          if (currentTake && currentTake !== node.data.sourceKeyframeTakeId) {
+            isNodeStale = true;
+          }
+        }
+
+        if (isNodeStale) staleNodeKeys.add(`${canvas.id}:${node.id}`);
+
+        const entry = {
+          canvasId: canvas.id,
+          canvasName: canvas.name || meta.name || canvas.id,
+          nodeId: node.id,
+          label: String(node.data.label || node.id),
+          nodeType: node.type,
+          hasOutput,
+          stale: isNodeStale,
+        };
+
+        for (const slot of slots) {
+          if (slot.assetId) pushUnique(usageByAssetId, slot.assetId, entry);
+          if (slot.lookId) pushUnique(usageByLookId, slot.lookId, entry);
+        }
+        for (const assetId of Object.keys(snap?.assetVersions ?? {})) {
+          pushUnique(usageByAssetId, assetId, entry);
+        }
+        for (const lookId of Object.keys(snap?.lookVersions ?? {})) {
+          pushUnique(usageByLookId, lookId, entry);
+        }
+      }
+    }
+
+    return c.json({
+      ok: true,
+      projectId,
+      usageByAssetId,
+      usageByLookId,
+      staleNodeCount: staleNodeKeys.size,
+    });
+  });
+
   // POST /api/projects/:id/global-assets/assets
   app.post('/projects/:id/global-assets/assets', async (c) => {
     const resolved = await resolveStore(c);
