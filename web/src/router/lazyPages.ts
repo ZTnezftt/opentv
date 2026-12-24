@@ -49,6 +49,9 @@ export const CanvasPage = lazyWithRetry(() => import('../pages/CanvasPage'), {
 export const StoryboardPage = lazyWithRetry(() => import('../pages/StoryboardPage'), {
   name: 'StoryboardPage',
 });
+export const GlobalAssetsPage = lazyWithRetry(() => import('../pages/GlobalAssetsPage'), {
+  name: 'GlobalAssetsPage',
+});
 export const InteractiveWorkspacePage = lazyWithRetry(
   () => import('../pages/InteractiveWorkspacePage'),
   { name: 'InteractiveWorkspacePage' },

@@ -76,6 +76,21 @@ export function buildWorkspacePath(
   return base;
 }
 
+export function buildProjectLibraryPath(projectId: string): string {
+  return `${buildProjectPath(projectId)}/library`;
+}
+
+export function parseProjectLibraryPath(pathname: string): { projectId: string } | null {
+  const normalized = normalizePathname(pathname);
+  const parts = normalized.split('/').filter(Boolean);
+  if (parts.length !== 3 || parts[0] !== 'projects' || parts[2] !== 'library') {
+    return null;
+  }
+  const projectId = safeDecode(parts[1]);
+  if (!projectId) return null;
+  return { projectId };
+}
+
 export function buildAdaptStoryboardPath(
   workflow: Pick<AdaptWorkflowResult, 'projectId' | 'canvasId' | 'runId'>,
   session?: string,

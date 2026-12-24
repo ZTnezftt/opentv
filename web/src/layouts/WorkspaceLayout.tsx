@@ -20,7 +20,7 @@ import { LazyBoundary, RouteLoadingFallback } from '../components/common/RouteBo
 import { LazyStyle } from '../components/common/LazyStyle';
 import workspacePanelsCss from '../components/canvas/workspace-panels.css?inline';
 import { LeftToolRail } from '../components/drawers/LeftToolRail';
-import { buildWorkspacePath, parseWorkspacePath } from '../router/paths';
+import { buildWorkspacePath, parseProjectLibraryPath, parseWorkspacePath } from '../router/paths';
 import { trackUiClick } from '../tracking/tracert';
 import { isCanvasDraftChecking, useAppStore } from '../store/useAppStore';
 import { formatUserError } from '../utils/errorDisplay';
@@ -114,9 +114,11 @@ export function WorkspaceLayout() {
   const syncWorkspaceView = useAppStore((s) => s.syncWorkspaceView);
 
   const parsed = parseWorkspacePath(location.pathname);
+  const libraryRoute = parseProjectLibraryPath(location.pathname);
+  const isLibraryRoute = Boolean(libraryRoute);
   const viewMode = parsed?.viewMode ?? null;
   const isTargetProjectActive = Boolean(
-    projectId && activeProjectId === projectId && activeCanvasId,
+    projectId && activeProjectId === projectId && (activeCanvasId || isLibraryRoute),
   );
 
   const [errorState, setErrorState] = useState<{ projectId: string; message: string } | null>(null);
@@ -346,7 +348,34 @@ export function WorkspaceLayout() {
   );
 
   useEffect(() => {
-    if (!projectId || !viewMode) {
+    if (!projectId) {
+      return;
+    }
+    if (isLibraryRoute) {
+      let cancelled = false;
+      const hydrateLibrary = async () => {
+        const state = useAppStore.getState();
+        const hasCachedProject = state.projects.some((p) => p.id === projectId);
+        if (state.activeProjectId === projectId && hasCachedProject) {
+          setErrorState((prev) => (prev?.projectId === projectId ? null : prev));
+          return;
+        }
+        setErrorState((prev) => (prev?.projectId === projectId ? null : prev));
+        const res = await openProject(projectId);
+        if (cancelled || res.stale) return;
+        if (!res.ok) {
+          setErrorState({
+            projectId,
+            message: formatUserError(res.error ?? 'Failed to open project', useAppStore.getState().locale),
+          });
+        }
+      };
+      void hydrateLibrary();
+      return () => {
+        cancelled = true;
+      };
+    }
+    if (!viewMode) {
       return;
     }
 
@@ -436,7 +465,7 @@ export function WorkspaceLayout() {
     return () => {
       cancelled = true;
     };
-  }, [projectId, canvasId, viewMode, location.search, openProject, openCanvas, syncWorkspaceView, navigate]);
+  }, [projectId, canvasId, viewMode, isLibraryRoute, location.search, openProject, openCanvas, syncWorkspaceView, navigate]);
 
   // Valid index route `/projects/:projectId` redirects immediately via child <Outlet />
   if (parsed && parsed.viewMode === null) {
@@ -445,7 +474,7 @@ export function WorkspaceLayout() {
 
   const isZh = locale === 'zh-CN';
   const projectError =
-    !parsed || !projectId
+    (!parsed && !isLibraryRoute) || !projectId
       ? isZh
         ? `无效的项目路由路径「${location.pathname}」。`
         : `Invalid project route "${location.pathname}".`
@@ -531,11 +560,11 @@ export function WorkspaceLayout() {
         data-drawer-pinned={drawerPinned ? 'true' : 'false'}
         data-resizing={isResizing ? 'true' : undefined}
       >
-        {viewMode !== 'storyboard' && viewMode !== 'interactive' && <LeftToolRail />}
+        {viewMode !== 'storyboard' && viewMode !== 'interactive' && !isLibraryRoute && <LeftToolRail />}
         <div className="otv-canvas-stage" data-agent-launcher={showAgentLauncher || undefined}>
           <LazyBoundary
-            variant={viewMode === 'storyboard' || viewMode === 'interactive' ? 'storyboard' : 'canvas'}
-            resetKey={`${projectId ?? ''}:${canvasId ?? ''}:${viewMode ?? ''}`}
+            variant={viewMode === 'storyboard' || viewMode === 'interactive' || isLibraryRoute ? 'storyboard' : 'canvas'}
+            resetKey={`${projectId ?? ''}:${canvasId ?? ''}:${isLibraryRoute ? 'library' : (viewMode ?? '')}`}
             onGoHome={() => void navigate('/')}
           >
             <Outlet />

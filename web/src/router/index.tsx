@@ -13,6 +13,7 @@ import {
   AssetsPage,
   CanvasPage,
   CommunityPage,
+  GlobalAssetsPage,
   HomePage,
   HomeShell,
   InteractiveHubPage,
@@ -82,6 +83,7 @@ export const appRoutes: RouteObject[] = [
           { path: 'canvas/:canvasId?', element: <CanvasPage /> },
           { path: 'storyboard/:canvasId?', element: <StoryboardPage /> },
           { path: 'interactive/:canvasId?', element: <InteractiveWorkspacePage /> },
+          { path: 'library', element: <GlobalAssetsPage /> },
         ],
       },
       {

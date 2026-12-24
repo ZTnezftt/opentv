@@ -23,6 +23,7 @@ import RiDeleteBinLine from 'open-design-ui/icons/delete-bin-line';
 import RiMoreLine from 'open-design-ui/icons/more-line';
 import RiPencilLine from 'open-design-ui/icons/pencil-line';
 import RiShareLine from 'open-design-ui/icons/share-line';
+import RiStackLine from 'open-design-ui/icons/stack-line';
 import RiStopFill from 'open-design-ui/icons/stop-fill';
 import { Badge } from 'open-design-ui/badge';
 import { Button } from 'open-design-ui/button';
@@ -31,7 +32,7 @@ import { Dropdown, DropdownContent, DropdownItem, DropdownSeparator, DropdownTri
 import { IconButton } from 'open-design-ui/icon-button';
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from 'open-design-ui/popover';
 import { useLocation, useNavigate } from 'react-router';
-import { buildWorkspacePath, parseWorkspacePath } from '../../router/paths';
+import { buildProjectLibraryPath, buildWorkspacePath, parseProjectLibraryPath, parseWorkspacePath } from '../../router/paths';
 import { canOpenExport, confirmCanvasLeave, useAppStore, useCanvasSaveStatus } from '../../store/useAppStore';
 import { useI18n } from '../../store/useI18n';
 import { trackUiClick } from '../../tracking/tracert';
@@ -155,6 +156,7 @@ export function CanvasSubBar({ hostChrome = false, inert = false }: { hostChrome
   // The durable receipt below replaces local timeout entries, which would
   // otherwise keep saying "waiting" after the video was recovered.
   const jobs = allJobs.filter(job => job.projectId === project.id && job.status !== 'waiting');
+  const isLibraryActive = Boolean(parseProjectLibraryPath(location.pathname));
   const currentViewMode = parseWorkspacePath(location.pathname)?.viewMode ?? viewMode;
   const suffix = currentViewMode === 'interactive' ? location.search : '';
   const canvasNameCounts = new Map<string, number>();
@@ -509,6 +511,32 @@ export function CanvasSubBar({ hostChrome = false, inert = false }: { hostChrome
             })}
           </PopoverContent>
         </Popover>
+        <Button
+          type="button"
+          variant={isLibraryActive ? 'secondary' : 'plain'}
+          size="xs"
+          className={cn('otv-canvas-action', isLibraryActive && 'active')}
+          icon={<RiStackLine size={14} aria-hidden="true" />}
+          aria-current={isLibraryActive ? 'page' : undefined}
+          title={isZh ? '项目资产库' : 'Project Library'}
+          data-testid="open-project-library-btn"
+          style={{
+            marginLeft: 'var(--od-space-6)',
+            paddingInline: 'var(--od-space-8)',
+            gap: 'var(--od-space-4)',
+            fontSize: 'var(--od-text-sm)',
+            color: isLibraryActive ? 'var(--otv-text-1)' : 'var(--otv-text-2)',
+          }}
+          onClick={() => {
+            if (isLibraryActive) {
+              void navigate(buildWorkspacePath(project.id, viewMode, activeCanvasId));
+            } else {
+              void navigate(buildProjectLibraryPath(project.id));
+            }
+          }}
+        >
+          <span>{isZh ? '项目资产库' : 'Library'}</span>
+        </Button>
       </div>
 
       <div className="otv-row2-right">
