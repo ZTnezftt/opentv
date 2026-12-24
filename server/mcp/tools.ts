@@ -50,6 +50,7 @@ import { downloadVideo } from '../remake/url-ingest.ts';
 import type { AdaptService } from '../remake/adapt.ts';
 import { loadCreativeSopBundle } from '../remake/creative-sop.ts';
 import { createAdaptMcpTools } from './adapt-tools.ts';
+import { createGlobalAssetsMcpTools, GLOBAL_ASSETS_MCP_TOOL_CATEGORIES } from './global-assets-tools.ts';
 import { createInteractiveMcpTools, INTERACTIVE_MCP_TOOL_CATEGORIES } from './interactive-tools.ts';
 import { enrichAssetRefsWithDimensions } from '../media/image-dimensions.ts';
 import { assertValidMediaInputs } from '../media/validate-media.ts';
@@ -376,6 +377,14 @@ export const OPENTV_MCP_RESOURCES: McpResourceDefinition[] = [
     description: 'End-to-end motion comic (漫剧) production playbook (novel -> character sheet -> panels -> motion video -> FFmpeg).',
     mimeType: 'text/markdown',
     read: () => readSkillMarkdown('opentv-comic-drama'),
+  },
+  {
+    uri: 'opentv://skills/global-assets',
+    name: 'opentv-global-assets',
+    title: `${BRAND.displayName} Global Asset & Look Library Playbook`,
+    description: 'Opt-in headless global library for recurring character base bodies, outfits/props, scenes, and derived looks (zero-LLM Agent takeover & fallback rules).',
+    mimeType: 'text/markdown',
+    read: () => readSkillMarkdown('opentv-global-assets'),
   },
   {
     uri: 'opentv://skills/sculta-3d',
@@ -3453,6 +3462,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
   },
   ...createAdaptMcpTools({ validateExternalMediaPath, videoExtensions: VIDEO_EXTENSIONS }),
   ...createInteractiveMcpTools(),
+  ...createGlobalAssetsMcpTools(),
 ];
 
 const TOOL_CATEGORY_BY_NAME: Record<string, McpToolCategory> = {
@@ -3498,6 +3508,7 @@ const TOOL_CATEGORY_BY_NAME: Record<string, McpToolCategory> = {
   opentv_list_templates: 'export',
   opentv_instantiate_template: 'export',
   ...INTERACTIVE_MCP_TOOL_CATEGORIES,
+  ...GLOBAL_ASSETS_MCP_TOOL_CATEGORIES,
 };
 
 export interface McpToolCatalogEntry {
