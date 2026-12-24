@@ -5,6 +5,11 @@ import { classifyNodeStatusPatch, retainOrderState, settledIdleStatus, staleErro
 import { inputImageMessage, inputImageCode } from '../../shared/content-policy.ts';
 import { imageInputSnapshot, sameImageInputs } from '../../shared/rejected-image.ts';
 import type { ReferenceReview } from '../../shared/video-references.ts';
+import '../../shared/global-assets.ts';
+import {
+  recordNodeGlobalAssetSnapshot,
+  resolveAndMaterializeNodeGlobalAssets,
+} from '../global-assets/executor-bridge.ts';
 import { workflowLevels, referencePlan, withReferenceDependencies } from '../../shared/canvas-inputs.ts';
 import { usesRunway } from '../../shared/runway.ts';
 import { imageAspectRatio } from '../../shared/image-ratios.ts';
@@ -2511,11 +2516,23 @@ export class WorkflowExecutor {
             ? combinedPrompt ||
               'refine and enhance the input image while preserving subject and composition'
             : combinedPrompt;
+        const globalAssets = await resolveAndMaterializeNodeGlobalAssets({
+          projectRoot: project.rootDir,
+          projectId: project.id,
+          canvasId: canvas.id,
+          nodeId: effectiveNode.id,
+          basePrompt: baseImagePrompt,
+          slots: effectiveNode.data.globalAssetSlots,
+          projectStore: this.store,
+        });
         const imagePrompt = applyImageScenarioToPrompt(
-          baseImagePrompt,
+          globalAssets ? globalAssets.assembledPrompt : baseImagePrompt,
           effectiveNode.data.imageScenarioId,
           effectiveNode.data.imageBackground,
         );
+        const imagePaths = globalAssets && globalAssets.materializedPaths.length > 0
+          ? Array.from(new Set([...(validationContext.imagePaths ?? []), ...globalAssets.materializedPaths]))
+          : validationContext.imagePaths;
         const batchCount = (pending || choice?.action === 'recover') && batch ? batch.start + 1 : requestedCount;
         // Only an unpainted, director-designated continuous action can
         // inherit pixels. Manual redraws, resets and reverse angles keep their inputs.
@@ -2568,7 +2585,7 @@ export class WorkflowExecutor {
                   resolution: effectiveNode.data.resolution,
                   background: effectiveNode.data.imageBackground,
                   outscale: effectiveNode.data.outscale,
-                  imagePaths: validationContext.imagePaths,
+                  imagePaths,
                   resolvedMask: validationContext.resolvedMask,
                   consistencyImagePaths: validationContext.consistencyImagePaths,
                   seed: batchSeed,
@@ -2644,6 +2661,13 @@ export class WorkflowExecutor {
           }
         }
         updatePatch.outputAssets = savedRefs;
+        if (globalAssets && effectiveNode.data.globalAssetSlots && savedRefs.length > 0) {
+          updatePatch.globalAssetSnapshot = await recordNodeGlobalAssetSnapshot(
+            globalAssets.gaStore,
+            effectiveNode.data.globalAssetSlots,
+            savedRefs[0].id,
+          );
+        }
       } else if (effectiveNode.type === 'video') {
         const videoReview = upscale && 'kind' in upscale ? upscale : undefined;
         const isLipsync = videoMode === 'lipsync';

@@ -512,6 +512,9 @@ async function projectArchive(
     missing: missingAssets,
   });
   for (const { rel, story } of interactiveRecords) rootFolder.file(rel, serialize(story));
+  if (existsSync(path.join(project.rootDir, 'global-assets'))) {
+    await addDirectoryToZip(rootFolder, project.rootDir, 'global-assets', serialize, { signal });
+  }
   if (missingAssets.length) throw new MissingArchiveAssetsError(missingAssets);
   // Only explicit local migrations carry history. Public downloads and MCP share the safe default.
   if (includeSessions) {
@@ -586,6 +589,7 @@ async function parseArchiveZip(zip: ZipFile) {
       collectCanvasReferencedPaths(canvas, localPaths);
       canvases.set(name, canvas);
     } else if (name !== 'project.json' && name !== 'assets-index.json' && !name.startsWith('assets/') &&
+        !name.startsWith('global-assets/') &&
         !interactiveStories.has(name) && !SESSION_DIRECTORIES.some(dir => name.startsWith(dir + '/') && name.endsWith('.json'))) {
       // Hand-packed projects can include reports, previews and private state.
       fileMap.delete(name);
@@ -819,9 +823,9 @@ async function importCanvas(
     throw new Error(`Invalid ${BRAND.displayName} template archive: no canvas found`);
   }
 
-  // Copy bundle assets into the target project directory without clobbering existing files.
+  // Copy bundle assets and optional project-scoped global-assets into the target project directory without clobbering existing files.
   for (const [relName, data] of fileMap.entries()) {
-    if (!relName.startsWith('assets/')) continue;
+    if (!relName.startsWith('assets/') && !relName.startsWith('global-assets/')) continue;
     const targetPath = path.join(project.rootDir, relName);
     if (existsSync(targetPath)) continue;
     await mkdir(path.dirname(targetPath), { recursive: true });
