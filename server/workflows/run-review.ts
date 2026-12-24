@@ -259,7 +259,37 @@ export async function reviewRun(store: ProjectStore, projectId: string, canvasId
     inputs.push([input, model?.providerId, model?.id, model?.available, model?.supportedModes, model?.capabilities,
       model && models.includes(model), alternatives]);
   }
-  return { rows, signature: digest([canvas.id, revision, scope, rows, inputs]) };
+  let globalAssetStaleNodeIds: string[] | undefined;
+  const gaIndexPath = `${project.rootDir}/global-assets/index.json`;
+  if ((await import('node:fs')).existsSync(gaIndexPath)) {
+    const { GlobalAssetStore } = await import('../global-assets/store.ts');
+    const gaIndex = await new GlobalAssetStore(project.rootDir).readIndex();
+    const assetVer = new Map(gaIndex.assets.map(a => [a.id, a.version]));
+    const lookVer = new Map(gaIndex.looks.map(l => [l.id, l.version]));
+    const staleIds: string[] = [];
+    for (const node of canvas.nodes) {
+      if (node.type !== 'image' || !node.data.outputAssets?.length) continue;
+      const snap = node.data.globalAssetSnapshot as
+        | { assetVersions?: Record<string, number>; lookVersions?: Record<string, number> }
+        | undefined;
+      if (!snap) continue;
+      const lookOutdated = Object.entries(snap.lookVersions ?? {}).some(([id, v]) => {
+        const cur = lookVer.get(id);
+        return cur === undefined || cur > v;
+      });
+      const assetOutdated = Object.entries(snap.assetVersions ?? {}).some(([id, v]) => {
+        const cur = assetVer.get(id);
+        return cur === undefined || cur > v;
+      });
+      if (lookOutdated || assetOutdated) staleIds.push(node.id);
+    }
+    if (staleIds.length > 0) globalAssetStaleNodeIds = staleIds;
+  }
+  return {
+    rows,
+    signature: digest([canvas.id, revision, scope, rows, inputs]),
+    ...(globalAssetStaleNodeIds ? { globalAssetStaleNodeIds } : {}),
+  };
 }
 
 export function confirmRun(review: RunReview, confirmation: RunConfirmation, canvas: CanvasDocument,

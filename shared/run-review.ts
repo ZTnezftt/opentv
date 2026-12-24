@@ -30,6 +30,8 @@ export interface RunRow {
 export interface RunReview {
   signature: string;
   rows: RunRow[];
+  /** Optional non-blocking list of completed node IDs whose global-asset dependencies updated. */
+  globalAssetStaleNodeIds?: string[];
 }
 export interface RunConfirmation {
   signature: string;

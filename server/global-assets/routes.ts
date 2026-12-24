@@ -112,6 +112,50 @@ export function registerGlobalAssetsRoutes(app: Hono, deps: GlobalAssetsRouteDep
     }
   };
 
+  const syncCanvasStaleFlags = async (projectId: string, gaStore: GlobalAssetStore) => {
+    try {
+      const index = await gaStore.readIndex();
+      const assetVer = new Map(index.assets.map(a => [a.id, a.version]));
+      const lookVer = new Map(index.looks.map(l => [l.id, l.version]));
+      const canvases = await deps.store.listCanvases(projectId).catch(() => []);
+      for (const meta of canvases) {
+        const canvas = await deps.store.getCanvas(projectId, meta.id).catch(() => undefined);
+        if (!canvas) continue;
+        let changed = false;
+        const nextNodes = canvas.nodes.map(node => {
+          if (node.type !== 'image' || !node.data.outputAssets?.length) return node;
+          const snap = node.data.globalAssetSnapshot as
+            | { assetVersions?: Record<string, number>; lookVersions?: Record<string, number> }
+            | undefined;
+          if (!snap) return node;
+          const lookOutdated = Object.entries(snap.lookVersions ?? {}).some(([id, v]) => {
+            const cur = lookVer.get(id);
+            return cur === undefined || cur > v;
+          });
+          const assetOutdated = Object.entries(snap.assetVersions ?? {}).some(([id, v]) => {
+            const cur = assetVer.get(id);
+            return cur === undefined || cur > v;
+          });
+          if (lookOutdated || assetOutdated) {
+            if (node.data.stale !== true || node.data.staleReason !== '上游全局资产已更新') {
+              changed = true;
+              return {
+                ...node,
+                data: { ...node.data, stale: true, staleReason: '上游全局资产已更新' },
+              };
+            }
+          }
+          return node;
+        });
+        if (changed) {
+          await deps.store.updateCanvas(projectId, canvas.id, { nodes: nextNodes });
+        }
+      }
+    } catch {
+      // Never fail asset/look writes due to optional canvas badge sync.
+    }
+  };
+
   // GET /api/projects/:id/global-assets
   app.get('/projects/:id/global-assets', async (c) => {
     const resolved = await resolveStore(c);
@@ -317,6 +361,7 @@ export function registerGlobalAssetsRoutes(app: Hono, deps: GlobalAssetsRouteDep
         anchorPrompt: typeof body.anchorPrompt === 'string' ? body.anchorPrompt : undefined,
       });
       const derived = await gaStore.getDerivedIndex();
+      await syncCanvasStaleFlags(projectId, gaStore);
       return c.json({ ok: true, projectId, asset, derived });
     } catch (error) {
       return c.json({ error: error instanceof Error ? error.message : 'Failed to save asset' }, 400);
@@ -527,6 +572,7 @@ export function registerGlobalAssetsRoutes(app: Hono, deps: GlobalAssetsRouteDep
         isDefault: typeof body.isDefault === 'boolean' ? body.isDefault : undefined,
       });
       const derived = await gaStore.getDerivedIndex();
+      await syncCanvasStaleFlags(projectId, gaStore);
       return c.json({ ok: true, projectId, look, derived });
     } catch (error) {
       return c.json({ error: error instanceof Error ? error.message : 'Failed to save look' }, 400);

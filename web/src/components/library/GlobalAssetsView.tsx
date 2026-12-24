@@ -16,9 +16,10 @@ import RiSearchLine from 'open-design-ui/icons/search-line';
 import RiStackLine from 'open-design-ui/icons/stack-line';
 import RiUpload2Line from 'open-design-ui/icons/upload-2-line';
 import RiUserLine from 'open-design-ui/icons/user-line';
-import { useParams } from 'react-router';
+import { useNavigate, useParams } from 'react-router';
 import { apiFetch, apiUrl } from '../../api/transport';
 import { PortalContainer } from '../../productRoot';
+import { buildWorkspacePath } from '../../router/paths';
 import { useAppStore } from '../../store/useAppStore';
 import { LazyStyle } from '../common/LazyStyle';
 import globalAssetsCss from './global-assets.css?inline';
@@ -150,7 +151,9 @@ function makeLookKey(baseId: string, name: string): string {
 
 export function GlobalAssetsView() {
   const { projectId: routeProjectId } = useParams<{ projectId: string }>();
+  const navigate = useNavigate();
   const activeProjectId = useAppStore((s) => s.activeProjectId);
+  const selectNode = useAppStore((s) => s.selectNode);
   const pushToast = useAppStore((s) => s.pushToast);
   const portal = use(PortalContainer);
 
@@ -1074,7 +1077,15 @@ export function GlobalAssetsView() {
                   ) : (
                     <div className="otv-library-look-list">
                       {combined.map((item) => (
-                        <div key={`${item.canvasId}:${item.nodeId}`} className="otv-library-look-item">
+                        <div
+                          key={`${item.canvasId}:${item.nodeId}`}
+                          className="otv-library-look-item"
+                          style={{ cursor: 'pointer' }}
+                          onClick={() => {
+                            navigate(buildWorkspacePath(projectId, 'canvas', item.canvasId));
+                            selectNode(item.nodeId);
+                          }}
+                        >
                           <div className="otv-library-look-head">
                             <div style={{ minWidth: 0 }}>
                               <div className="otv-library-look-name">{item.label}</div>
@@ -1090,6 +1101,7 @@ export function GlobalAssetsView() {
                               ) : (
                                 <span className="otv-badge">未生成</span>
                               )}
+                              <span className="otv-badge">定位</span>
                             </div>
                           </div>
                         </div>
