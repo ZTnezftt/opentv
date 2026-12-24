@@ -208,6 +208,10 @@ async function addDirectoryToZip(
       } else if (rel.startsWith('sessions/') && rel.endsWith('.json')) {
         const session = sessionDocument(await readFile(full));
         if (session !== undefined) zipFolder.file(rel, serialize(session));
+      } else if (rel.startsWith('global-assets/')) {
+        zipFolder.file(rel, Readable.from((async function* () {
+          yield* createReadStream(full, { signal: opts.signal });
+        })(), { objectMode: false }));
       }
     }
   }
