@@ -8,6 +8,17 @@ export interface GlobalAssetSlotRef {
   assetId?: string;
   /** Optional inline text fallback (e.g. one-off extra or prompt-only state) */
   inlineText?: string;
+  /** Optional Step-1 ensure spec when a reusable L1 look does not exist yet */
+  ensure?: {
+    key: string;
+    baseId: string;
+    role: string;
+    name: string;
+    description: string;
+    scope?: 'global' | 'episode';
+    outfit?: string;
+    makeup?: string;
+  };
 }
 
 export interface GlobalAssetNodeSnapshot {

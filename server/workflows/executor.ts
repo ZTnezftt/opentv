@@ -7,6 +7,7 @@ import { imageInputSnapshot, sameImageInputs } from '../../shared/rejected-image
 import type { ReferenceReview } from '../../shared/video-references.ts';
 import '../../shared/global-assets.ts';
 import {
+  findUpstreamKeyframeTakeId,
   recordNodeGlobalAssetSnapshot,
   resolveAndMaterializeNodeGlobalAssets,
 } from '../global-assets/executor-bridge.ts';
@@ -2524,6 +2525,24 @@ export class WorkflowExecutor {
           basePrompt: baseImagePrompt,
           slots: effectiveNode.data.globalAssetSlots,
           projectStore: this.store,
+          generateLookImage: async ({ prompt, referenceImagePaths, request }) => {
+            const lookRes = await this.providers.generateImage({
+              model: requestedModel,
+              ...mediaRoute,
+              prompt,
+              aspectRatio,
+              resolution: effectiveNode.data.resolution,
+              imagePaths: referenceImagePaths.length > 0 ? referenceImagePaths : undefined,
+              mode: referenceImagePaths.length > 0 ? 'image-to-image' : 'text-to-image',
+              idempotencyKey: `${executionIdempotencyKey}-look-${request.key}`,
+              signal: controller.signal,
+            });
+            const first = lookRes.outputs[0];
+            if (!first?.buffer) {
+              throw new Error(`Failed to generate derived L1 look image for "${request.key}".`);
+            }
+            return first.buffer;
+          },
         });
         const imagePrompt = applyImageScenarioToPrompt(
           globalAssets ? globalAssets.assembledPrompt : baseImagePrompt,
@@ -2661,10 +2680,10 @@ export class WorkflowExecutor {
           }
         }
         updatePatch.outputAssets = savedRefs;
-        if (globalAssets && effectiveNode.data.globalAssetSlots && savedRefs.length > 0) {
+        if (globalAssets && savedRefs.length > 0) {
           updatePatch.globalAssetSnapshot = await recordNodeGlobalAssetSnapshot(
             globalAssets.gaStore,
-            effectiveNode.data.globalAssetSlots,
+            globalAssets.resolvedSlots,
             savedRefs[0].id,
           );
         }
@@ -2915,6 +2934,10 @@ export class WorkflowExecutor {
           }
         }
         updatePatch.outputAssets = savedRefs;
+        const upstreamKeyframeTakeId = findUpstreamKeyframeTakeId(canvas, effectiveNode.id);
+        if (upstreamKeyframeTakeId) {
+          updatePatch.sourceKeyframeTakeId = upstreamKeyframeTakeId;
+        }
         updatePatch.adaptContinuity = undefined;
         if (reader && usedModel?.startsWith('opendesign:') && savedRefs.length === 1 &&
             productionSequence(canvas)?.cuts.some(c => c.left.video.id === nodeId)) {
