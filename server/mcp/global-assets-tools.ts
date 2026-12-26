@@ -21,7 +21,7 @@ export const GLOBAL_ASSETS_MCP_TOOL_CATEGORIES = {
   opentv_reconcile_global_assets: 'asset',
 } satisfies Record<string, McpToolCategory>;
 
-const projectIdField = { projectId: z.string().min(1) };
+const projectInput = z.object({ projectId: z.string().min(1) });
 
 async function getProjectScopedStore(deps: McpDeps, projectId: string): Promise<GlobalAssetStore> {
   if (deps.canAccessProject && !deps.canAccessProject(projectId)) {
@@ -42,18 +42,19 @@ function makeTool<Shape extends McpToolDefinition['inputShape']>(
     store: GlobalAssetStore,
   ) => Promise<Record<string, unknown>>,
 ): McpToolDefinition {
-  const shapeWithProject = { ...projectIdField, ...inputShape } as Shape & typeof projectIdField;
+  const toolInput = z.object(inputShape);
   return {
     name,
     title,
     description,
-    inputShape: shapeWithProject,
+    inputShape: { ...inputShape, ...projectInput.shape },
     readOnlyHint,
     handler: async (args, deps) => {
-      const input = z.object(shapeWithProject).parse(args);
-      const store = await getProjectScopedStore(deps, input.projectId);
-      const result = await run(input, store);
-      return { projectId: input.projectId, ...result };
+      const { projectId } = projectInput.parse(args);
+      const input = toolInput.parse(args);
+      const store = await getProjectScopedStore(deps, projectId);
+      const result = await run({ ...input, projectId }, store);
+      return { projectId, ...result };
     },
   };
 }
@@ -140,7 +141,7 @@ export function createGlobalAssetsMcpTools(): McpToolDefinition[] {
     makeTool(
       'opentv_upsert_global_asset',
       'Upsert Project Shared Base Asset',
-      'Save or update a recurring character (素体), prop (道具), or scene (场景) in the project-scoped library (<projectRoot>/global-assets/). Outfits normally live as derived looks under a character; use prop only for shared uniforms or plot-critical clothing. Supports two-stage sync: call without sourcePath first ([待补图]), then backfill with the same id + sourcePath/fileTarget ([有图]).',
+      'Save or update a recurring base character, prop, or scene in the project-scoped library (<projectRoot>/global-assets/). Store outfits as derived looks and shared uniforms or plot-critical clothing as props. Save text first. To add a user-requested image later, reuse the id and description with sourcePath and fileTarget.',
       {
         id: z.string().min(1).optional(),
         tier: z.enum(['scene', 'prop', 'character']),

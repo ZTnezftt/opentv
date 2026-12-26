@@ -143,7 +143,7 @@ export async function resolveAndMaterializeNodeGlobalAssets(params: {
             const abs = gaStore.resolveFilePath(rel);
             if (existsSync(abs)) referenceImagePaths.push(abs);
           } catch {
-            // Skip invalid relative paths safely
+            console.warn('Skipping an invalid global look reference path.');
           }
         }
         return generateLookImage({ prompt, referenceImagePaths, request: req });
@@ -190,7 +190,7 @@ export async function resolveAndMaterializeNodeGlobalAssets(params: {
       mimeType: mimeFromFilePath(absSource),
       canvasId,
       nodeId,
-      source: 'imported',
+      source: 'local',
       prompt: `global-assets:${item.id}`,
     });
     materializedRefs.push(toAssetRef(saved));
