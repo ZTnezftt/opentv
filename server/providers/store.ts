@@ -2677,6 +2677,11 @@ export class ProviderService {
   async generateImage(req: ImageGenerationRequest): Promise<MediaGenerationResult> {
     currentGeneration()?.move('prepare');
     req.signal?.throwIfAborted();
+    const { isMockGeneratorEnabled, generateMockImage } = await import('./mock-generator.ts');
+    if (isMockGeneratorEnabled(req.model, req.requiredProviderId ?? req.providerId)) {
+      await req.beforeDispatch?.();
+      return generateMockImage(req);
+    }
     if (req.batchItem?.taskId) {
       const model = req.batchItem.model;
       const res = await generateOpenDesignImage({
@@ -2886,6 +2891,11 @@ export class ProviderService {
     currentGeneration()?.move('prepare');
     req.signal?.throwIfAborted();
     currentGeneration()?.frames(!!req.image, !!req.lastImage);
+    const { isMockGeneratorEnabled, generateMockVideo } = await import('./mock-generator.ts');
+    if (isMockGeneratorEnabled(req.model, req.requiredProviderId ?? req.providerId)) {
+      await req.beforeDispatch?.();
+      return generateMockVideo(req);
+    }
     const { model, provider } = await this.resolveModel(req.model, 'video', req.requiredProviderId ?? req.providerId, req.signal, {
       requireProvider: req.requiredProviderId !== undefined,
       mode: req.mode, nodeMode: req.nodeMode ?? req.mode ?? '', videoEditInputs: req.videoEditInputs,
