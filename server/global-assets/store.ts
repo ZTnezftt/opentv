@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { randomUUID } from 'node:crypto';
 import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -62,10 +63,11 @@ export interface UpsertAssetInput {
   roleLevel?: GlobalAsset['roleLevel'];
   name: string;
   aliases?: string[];
-  description: string;
+  description?: string;
   anchorPrompt?: string;
   refImages?: GlobalAsset['refImages'];
   source?: GlobalAsset['source'];
+  selectImage?: GlobalAsset['refImages'][number];
 }
 
 export interface UpsertLookInput {
@@ -73,7 +75,8 @@ export interface UpsertLookInput {
   baseId: string;
   role: string;
   name: string;
-  description: string;
+  description?: string;
+  sourceParentVersions?: GlobalLook['parentVersions'];
   components: GlobalLook['components'];
   key: string;
   refImage?: string;
@@ -162,7 +165,7 @@ export class GlobalAssetStore {
     }
   }
 
-  private computeDerivedRelations(
+  computeDerivedRelations(
     index: GlobalAssetIndex,
     diskState?: { missingFiles: GlobalAssetMissingFile[]; untrackedFiles: string[] },
   ): GlobalAssetDerivedIndex {
@@ -232,6 +235,7 @@ export class GlobalAssetStore {
   private async writeIndex(index: GlobalAssetIndex): Promise<void> {
     index.updatedAt = nowIso();
     await writeJsonAtomic(this.indexPath, index);
+    // fail-open: a corrupt derived cache can be rebuilt from the authoritative index.
     const prevDerived = await this.readDerivedIndexRaw().catch(() => undefined);
     const derived = this.computeDerivedRelations(index, prevDerived ? {
       missingFiles: prevDerived.missingFiles ?? [],
@@ -244,7 +248,12 @@ export class GlobalAssetStore {
     const safeRel = safeRelativeFilePath(relativePath);
     const absPath = path.join(this.filesDir, safeRel);
     await mkdir(path.dirname(absPath), { recursive: true });
-    await writeFile(absPath, data);
+    try {
+      await writeFile(absPath, data, { flag: 'wx' });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+      if (!(await readFile(absPath)).equals(data)) throw new Error('File already exists. Choose a new target: ' + safeRel);
+    }
     return safeRel;
   }
 
@@ -266,6 +275,7 @@ export class GlobalAssetStore {
       const now = nowIso();
       if (existingIdx >= 0) {
         const prev = index.assets[existingIdx];
+        const image = input.selectImage;
         const next: GlobalAsset = {
           ...prev,
           tier: input.tier,
@@ -273,13 +283,15 @@ export class GlobalAssetStore {
           roleLevel: input.tier === 'character' ? (input.roleLevel ?? prev.roleLevel ?? 'supporting') : undefined,
           name,
           aliases: input.aliases ? [...new Set(input.aliases.map(normalizeText).filter(Boolean))] : prev.aliases,
-          description,
+          description: input.description === undefined ? prev.description : description,
           anchorPrompt: anchorPrompt !== undefined ? (anchorPrompt || undefined) : prev.anchorPrompt,
-          refImages: input.refImages ?? prev.refImages,
+          refImages: image ? [image, ...prev.refImages.filter(ref => ref.path !== image.path)] : input.refImages ?? prev.refImages,
           source: input.source ?? prev.source,
-          version: prev.version + 1,
-          updatedAt: now,
         };
+        if (isDeepStrictEqual(JSON.parse(JSON.stringify(next)), prev)) return prev;
+        const visual = (asset: GlobalAsset) => [asset.name, asset.anchorPrompt || asset.description, asset.refImages[0]?.path];
+        if (!isDeepStrictEqual(visual(prev), visual(next))) next.version++;
+        next.updatedAt = now;
         index.assets[existingIdx] = next;
         await this.writeIndex(index);
         return next;
@@ -295,7 +307,7 @@ export class GlobalAssetStore {
         aliases: input.aliases ? [...new Set(input.aliases.map(normalizeText).filter(Boolean))] : undefined,
         description,
         ...(anchorPrompt ? { anchorPrompt } : {}),
-        refImages: input.refImages ?? [],
+        refImages: input.selectImage ? [input.selectImage] : input.refImages ?? [],
         source: input.source ?? 'user',
         version: 1,
         updatedAt: now,
@@ -337,23 +349,15 @@ export class GlobalAssetStore {
     return this.withFileLock(async () => {
       const index = await this.readIndex();
       const baseAsset = index.assets.find(item => item.id === input.baseId);
-      const outfitAsset = input.components.outfit
-        ? index.assets.find(item => item.id === input.components.outfit)
-        : undefined;
-      const scope: LookScope = input.scope ?? 'global';
-
-      // Match by explicit id first, then deduplicate by normalized (key + scope).
-      let existingIdx = input.id ? index.looks.findIndex(item => item.id === input.id) : -1;
-      if (existingIdx < 0) {
-        existingIdx = index.looks.findIndex(
-          item => normalizeLookKey(item.key) === normalizedKey && item.scope === scope,
-        );
-      }
+      const existingIdx = input.id ? index.looks.findIndex(item => item.id === input.id) : -1;
+      const outfitId = input.components.outfit ?? index.looks[existingIdx]?.components.outfit;
+      const outfitAsset = outfitId ? index.assets.find(item => item.id === outfitId) : undefined;
+      const scope: LookScope = input.scope ?? index.looks[existingIdx]?.scope ?? 'global';
 
       const now = nowIso();
       if (input.isDefault) {
         for (const item of index.looks) {
-          if (item.baseId === input.baseId && item.scope === scope) {
+          if (item.baseId === input.baseId && item.id !== input.id) {
             item.isDefault = false;
           }
         }
@@ -374,17 +378,26 @@ export class GlobalAssetStore {
           baseId: input.baseId,
           role: role || prev.role,
           name,
-          description,
-          components: { ...input.components },
+          description: input.description === undefined ? prev.description : description,
+          components: {
+            base: input.components.base,
+            outfit: (input.components.outfit ?? prev.components.outfit) || undefined,
+            makeup: (input.components.makeup ?? prev.components.makeup) || undefined,
+          },
           key: normalizedKey,
           refImage: input.refImage ? safeRelativeFilePath(input.refImage) : prev.refImage,
           scope,
           status: input.status ?? prev.status,
           isDefault: input.isDefault ?? prev.isDefault,
-          parentVersions: parentVersions ?? prev.parentVersions,
-          version: prev.version + 1,
-          updatedAt: now,
         };
+        if (next.refImage !== prev.refImage) {
+          next.parentVersions = next.sourceParentVersions = input.sourceParentVersions ?? parentVersions;
+        }
+        if (isDeepStrictEqual(JSON.parse(JSON.stringify(next)), prev)) return prev;
+        const visual = (look: GlobalLook) => [look.baseId, look.name, look.description, look.refImage,
+          look.components.outfit, look.components.makeup];
+        if (!isDeepStrictEqual(visual(prev), visual(next))) next.version++;
+        next.updatedAt = now;
         index.looks[existingIdx] = next;
         await this.writeIndex(index);
         return next;
@@ -403,7 +416,8 @@ export class GlobalAssetStore {
         scope,
         status: input.status ?? 'draft',
         isDefault: Boolean(input.isDefault),
-        parentVersions,
+        parentVersions: input.sourceParentVersions ?? parentVersions,
+        sourceParentVersions: input.refImage ? input.sourceParentVersions ?? parentVersions : undefined,
         version: 1,
         updatedAt: now,
       };
@@ -449,6 +463,7 @@ export class GlobalAssetStore {
 
       const next: GlobalLook = {
         ...look,
+        sourceParentVersions: look.sourceParentVersions ?? look.parentVersions,
         parentVersions: {
           base: baseAsset.version,
           ...(outfitAsset ? { outfit: outfitAsset.version } : {}),
@@ -481,10 +496,11 @@ export class GlobalAssetStore {
     return index.looks.find(item => item.id === id);
   }
 
-  async getLookByKey(key: string, scope: LookScope = 'global'): Promise<GlobalLook | undefined> {
+  async getLookByKey(key: string, scope?: LookScope): Promise<GlobalLook | undefined> {
     const normalized = normalizeLookKey(key);
     const index = await this.readIndex();
-    return index.looks.find(item => normalizeLookKey(item.key) === normalized && item.scope === scope);
+    const matches = index.looks.filter(item => normalizeLookKey(item.key) === normalized && (!scope || item.scope === scope));
+    return matches.length === 1 ? matches[0] : undefined;
   }
 
   /**
@@ -545,39 +561,19 @@ export class GlobalAssetStore {
   async formatCompactMetaText(filter?: { baseIds?: string[]; includeDrafts?: boolean }): Promise<string> {
     const view = await this.exportCompactMeta(filter);
     const lines: string[] = [];
-
-    lines.push('## 角色（characters）');
-    for (const c of view.characters) {
-      const alias = c.aliases?.length ? `（别名：${c.aliases.join('/')}）` : '';
-      const imgFlag = c.hasImage ? '有图' : '待补图';
-      lines.push(`- ${c.id} | ${c.roleLevel === 'lead' ? '主角' : '配角'} | [${imgFlag}] | ${c.name}${alias}：${c.description}`);
+    for (const tier of ['characters', 'props', 'scenes'] as const) {
+      lines.push('## ' + tier);
+      for (const item of view[tier]) {
+        const names = [item.name, ...(item.aliases ?? [])].join(' / ');
+        lines.push([item.id, item.roleLevel, item.hasImage ? '[image]' : '[text]', names,
+          item.description, item.anchorPrompt].filter(Boolean).join(' | '));
+      }
     }
-
-    lines.push('\n## 道具（props）');
-    for (const p of view.props) {
-      const alias = p.aliases?.length ? `（别名：${p.aliases.join('/')}）` : '';
-      const imgFlag = p.hasImage ? '有图' : '待补图';
-      lines.push(`- ${p.id} | [${imgFlag}] | ${p.name}${alias}：${p.description}`);
-    }
-
-    lines.push('\n## 场景（scenes）');
-    for (const s of view.scenes) {
-      const alias = s.aliases?.length ? `（别名：${s.aliases.join('/')}）` : '';
-      const imgFlag = s.hasImage ? '有图' : '待补图';
-      lines.push(`- ${s.id} | [${imgFlag}] | ${s.name}${alias}：${s.description}`);
-    }
-
-    lines.push('\n## 已有造型（looks）');
+    lines.push('## looks');
     for (const l of view.looks) {
-      const flags = [
-        l.isDefault ? '默认' : '',
-        l.status === 'confirmed' ? '已确认' : '草稿',
-        l.scope === 'episode' ? '单集' : '全局',
-        l.hasImage ? '有图' : '无图',
-      ].filter(Boolean).join('/');
+      const flags = [l.isDefault && 'default', l.status, l.hasImage ? 'image' : 'text'].filter(Boolean).join('/');
       lines.push(`- ${l.id} | key=${l.key} | role=${l.role} | [${flags}] | ${l.description}`);
     }
-
     return lines.join('\n');
   }
 
@@ -633,8 +629,7 @@ export class GlobalAssetStore {
   async getDerivedIndex(): Promise<GlobalAssetDerivedIndex> {
     const existing = await this.readDerivedIndexRaw();
     if (existing) return existing;
-    const report = await this.reconcileAndRebuildIndex();
-    return report.derived;
+    return this.computeDerivedRelations(await this.readIndex());
   }
 
   /**

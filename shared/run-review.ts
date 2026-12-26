@@ -15,6 +15,7 @@ export interface RunChoice {
   resolution?: string;
 }
 export interface RunRow {
+  globalInputs?: { images: string[]; text: string[]; missing: string[]; signature: string };
   id: string;
   label: string;
   state: 'reuse' | 'run' | 'blocked' | 'confirm';
@@ -106,5 +107,6 @@ export function reviewRow(canvas: CanvasDocument, node: CanvasNode, models: read
     return { ...row, state: 'blocked', reason: 'reference', current: node.data.model,
       choices: editors.map(m => ({ model: m.id, mode: 'image-to-image' })) };
   }
+  if (node.type === 'image' && node.data.globalAssetSlots?.length) return { ...row, state: 'confirm' };
   return row;
 }

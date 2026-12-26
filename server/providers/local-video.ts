@@ -1010,7 +1010,7 @@ export async function generateLocalImage(opts: LocalImageGenerationOptions): Pro
     return { outputs };
   }
 
-  // ComfyUI / FreeVideo image workflow
+  if ((opts.referenceImages?.length ?? 0) > 1) throw new Error('This workflow has only one reference image input.');
   const baseUrl = cleanHttpBaseUrl(opts.baseUrl);
   const seed = opts.seed ?? Math.floor(Math.random() * 2_147_483_647);
 

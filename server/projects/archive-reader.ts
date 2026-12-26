@@ -1,7 +1,7 @@
 import { BRAND } from '../../shared/brand.ts';
 import { MAX_ARCHIVE_BYTES } from '../../shared/project-archive.ts';
-import { createWriteStream } from 'node:fs';
-import { stat } from 'node:fs/promises';
+import { constants, createWriteStream } from 'node:fs';
+import { stat, copyFile, link } from 'node:fs/promises';
 import path from 'node:path';
 import { Transform } from 'node:stream';
 import { buffer } from 'node:stream/consumers';
@@ -105,4 +105,21 @@ export async function extractFile(zip: ZipFile, entry: Entry, target: string, si
     },
   }), createWriteStream(target, { flags: 'wx' }), { signal });
   if (checksum !== entry.crc32) throw new Error('Corrupt archive asset');
+}
+
+export async function publishCanvasAsset(temporary: string, target: string) {
+  try {
+    await link(temporary, target);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'EEXIST') return;
+    if (!code || !['ENOTSUP', 'EOPNOTSUPP', 'ENOSYS', 'EXDEV', 'EPERM', 'EACCES', 'EMLINK'].includes(code)) throw error;
+    // External volumes may lack hard links. An exclusive copy of the verified
+    // file cannot overwrite another import that won the race to this name.
+    try {
+      await copyFile(temporary, target, constants.COPYFILE_EXCL);
+    } catch (copyError) {
+      if ((copyError as NodeJS.ErrnoException).code !== 'EEXIST') throw copyError;
+    }
+  }
 }

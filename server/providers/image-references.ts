@@ -11,5 +11,8 @@ export function checkMaskDestination(provider: ProviderConfig, model: ModelDescr
 export function withConsistencyImages<T extends string | Buffer>(
   model: ModelDescriptor, provider: ProviderConfig, direct: T[] | undefined, locked?: string[],
 ) {
+  if ((direct?.length ?? 0) > 1 && (provider.kind === 'fal' || provider.kind === 'wavespeed')) {
+    throw new Error('This image adapter accepts only one reference image.');
+  }
   return locked?.length && acceptsConsistencyImages(model, provider) ? [...(direct ?? []), ...locked] : direct;
 }

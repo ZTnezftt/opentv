@@ -362,7 +362,7 @@ export async function bindNewNodeModel(
   service: ProviderService,
   nodeType: NodeType,
   dataPatch: Partial<CanvasNodeData>,
-  options: { autoSelectVoice?: boolean; signal?: AbortSignal },
+  options: { autoSelectVoice?: boolean; signal?: AbortSignal; globalImageCount?: number },
 ) {
   const routing = await loadGraphModels(service, [{ ...dataPatch, type: nodeType }]);
   const binding = await service.resolveNodeModelBinding({
@@ -376,10 +376,12 @@ export async function bindNewNodeModel(
     resolution: dataPatch.resolution,
     durationSec: dataPatch.durationSec,
     generateAudio: dataPatch.generateAudio,
-    imageInputCount: dataPatch.inputAssets?.filter(asset => asset.kind === 'image').length,
+    imageInputCount: options.globalImageCount
+      ? options.globalImageCount + (dataPatch.inputAssets?.filter(a => a.kind === 'image').length ?? 0)
+      : dataPatch.inputAssets?.filter(asset => asset.kind === 'image').length,
     hasFirstFrame: dataPatch.inputAssets?.some(asset => asset.kind === 'image' && asset.role !== 'reference' && asset.role !== 'end_frame'),
     hasLastFrame: dataPatch.inputAssets?.some(asset => asset.kind === 'image' && asset.role === 'end_frame'),
-    hasReferenceImages: dataPatch.inputAssets?.some(asset => asset.kind === 'image' && asset.role === 'reference'),
+    hasReferenceImages: Boolean(options.globalImageCount) || dataPatch.inputAssets?.some(asset => asset.kind === 'image' && asset.role === 'reference'),
   });
   if (binding.clearModel) {
     dataPatch.model = undefined;

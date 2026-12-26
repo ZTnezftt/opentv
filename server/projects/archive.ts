@@ -2,13 +2,13 @@ import { compression, compressedStream } from './archive-output.ts';
 import { isWorkflowSource } from '../../shared/media-refs.ts';
 import { BRAND } from '../../shared/brand.ts';
 import type { ZipFile } from 'yauzl';
-import { archiveEntries, extractFile, isSafeArchiveRelativePath, readDocument, withArchive } from './archive-reader.ts';
+import { publishCanvasAsset, archiveEntries, extractFile, isSafeArchiveRelativePath, readDocument, withArchive } from './archive-reader.ts';
 import { addHiddenInteractivePosterFiles, collectInteractiveArchiveRecords, extractInteractiveArchiveStories, writeInteractiveArchiveStory } from './archive-interactive.ts';
 export { MAX_ARCHIVE_BYTES } from './archive-reader.ts';
 import { randomUUID } from 'node:crypto';
 import { Readable } from 'node:stream';
-import { constants, createReadStream, existsSync } from 'node:fs';
-import { copyFile, link, mkdir, readdir, readFile, realpath, stat, rm } from 'node:fs/promises';
+import { createReadStream, existsSync } from 'node:fs';
+import { mkdir, readdir, readFile, realpath, stat, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import type JSZip from 'jszip';
@@ -775,6 +775,8 @@ async function importProject(store: ProjectStore, zip: ZipFile, opts: ProjectImp
       ];
     }
 
+    const { resolveAssetMode } = await import('../global-assets/mode.ts');
+    importedMeta.assetSystemVersion = (await resolveAssetMode(importedMeta)).assetSystemVersion;
     const canvas = await store.readCanvas(importedMeta, importedMeta.activeCanvasId);
     opts.signal?.throwIfAborted();
     await writeJsonAtomic(path.join(destRoot, 'project.json'), importedMeta);
@@ -794,23 +796,6 @@ export async function importCanvasFromZip(
   return withArchive(zipBuffer, zip => importCanvas(store, projectId, zip, opts));
 }
 
-async function publishCanvasAsset(temporary: string, target: string) {
-  try {
-    await link(temporary, target);
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
-    if (code === 'EEXIST') return;
-    if (!code || !['ENOTSUP', 'EOPNOTSUPP', 'ENOSYS', 'EXDEV', 'EPERM', 'EACCES', 'EMLINK'].includes(code)) throw error;
-    // External volumes may lack hard links. An exclusive copy of the verified
-    // file cannot overwrite another import that won the race to this name.
-    try {
-      await copyFile(temporary, target, constants.COPYFILE_EXCL);
-    } catch (copyError) {
-      if ((copyError as NodeJS.ErrnoException).code !== 'EEXIST') throw copyError;
-    }
-  }
-}
-
 async function importCanvas(
   store: ProjectStore, projectId: string, zip: ZipFile,
   opts: { locale?: string; name?: string; agentSource?: { canvasId: string; revision: string } },
@@ -827,9 +812,14 @@ async function importCanvas(
     throw new Error(`Invalid ${BRAND.displayName} template archive: no canvas found`);
   }
 
-  // Copy bundle assets and optional project-scoped global-assets into the target project directory without clobbering existing files.
+  const { checkCanvasLibrary } = await import('../global-assets/import-check.ts');
+  await checkCanvasLibrary(project, parsedMeta, sourceCanvas, async name => {
+    const entry = fileMap.get(name);
+    return entry ? readDocument(zip, entry) : undefined;
+  });
+  // A single canvas never installs or merges a project library.
   for (const [relName, data] of fileMap.entries()) {
-    if (!relName.startsWith('assets/') && !relName.startsWith('global-assets/')) continue;
+    if (!relName.startsWith('assets/')) continue;
     const targetPath = path.join(project.rootDir, relName);
     if (existsSync(targetPath)) continue;
     await mkdir(path.dirname(targetPath), { recursive: true });

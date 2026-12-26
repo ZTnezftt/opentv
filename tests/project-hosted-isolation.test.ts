@@ -313,7 +313,7 @@ async function extractionFixture(t: TestContext, provideIdentity = false) {
   const preset = t.mock.method(store, 'createUserMaterial');
   const url = hostedApiPrefix + '/projects/' + project.id + '/extract-entities';
   const input = { canvasId: canvas.id, text: 'Mira enters.', createCharacterNodes: true };
-  return { store, request, project, canvas, generate, preset, url, input };
+  return { store, request, project, canvas, generate, preset, url, input, allowed };
 }
 
 test('hosted UI extraction without personal storage saves the character and node together', async t => {
@@ -387,8 +387,21 @@ for (const via of ['HTTP', 'MCP']) {
   });
 }
 
-test('authorized hosted extraction still saves default presets only in the private library', async t => {
-  const { request, preset, url, input } = await extractionFixture(t, true);
+test('authorized extraction in a new hosted project writes only its project library', async t => {
+  const { request, preset, url, input, project, allowed } = await extractionFixture(t, true);
+  assert.equal((await request(url + '?wait=1', 'owner', input)).status, 200);
+  assert.equal(preset.mock.callCount(), 0);
+  const file = path.join(project.rootDir, 'global-assets/index.json');
+  assert.equal(JSON.parse(await fs.readFile(file, 'utf8')).assets[0].name, 'Mira');
+  const library = '/api/projects/' + project.id + '/global-assets';
+  assert.equal((await request(library)).status, 200);
+  allowed.delete(project.id);
+  assert.equal((await request(library)).status, 404);
+});
+
+test('authorized hosted legacy extraction still saves default presets only in the private library', async t => {
+  const { request, preset, url, input, project } = await extractionFixture(t, true);
+  await writeFile(path.join(project.rootDir, 'project.json'), JSON.stringify({ ...project, assetSystemVersion: undefined }));
   const response = await request(url + '?wait=1', 'owner', input);
   assert.equal(response.status, 200);
   assert.equal(preset.mock.callCount(), 1);

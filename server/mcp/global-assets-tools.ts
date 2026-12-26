@@ -1,3 +1,5 @@
+import { missingIndexMessage, missingLibrary } from '../global-assets/mode.ts';
+import { syncCanvasStaleFlags } from '../global-assets/review.ts';
 import { readFile } from 'node:fs/promises';
 import * as z from 'zod';
 import {
@@ -7,7 +9,7 @@ import {
   type KeyframeSlotInput,
   type LookMatchDecision,
 } from '../global-assets/agent.ts';
-import { GlobalAssetStore } from '../global-assets/store.ts';
+import { GlobalAssetStore, normalizeLookKey } from '../global-assets/store.ts';
 import type { McpDeps, McpToolCategory, McpToolDefinition } from './tools.ts';
 
 export const GLOBAL_ASSETS_MCP_TOOL_CATEGORIES = {
@@ -23,11 +25,13 @@ export const GLOBAL_ASSETS_MCP_TOOL_CATEGORIES = {
 
 const projectInput = z.object({ projectId: z.string().min(1) });
 
-async function getProjectScopedStore(deps: McpDeps, projectId: string): Promise<GlobalAssetStore> {
+async function getProjectScopedStore(deps: McpDeps, projectId: string, readOnly: boolean): Promise<GlobalAssetStore> {
   if (deps.canAccessProject && !deps.canAccessProject(projectId)) {
     throw new Error('Project not found.');
   }
   const project = await deps.projectStore.getProject(projectId);
+  if (!readOnly && project.assetSystemVersion === 1) throw new Error('This project uses legacy material presets.');
+  if (project.assetSystemVersion === 2 && await missingLibrary(project)) throw new Error(missingIndexMessage);
   return new GlobalAssetStore(project.rootDir);
 }
 
@@ -52,8 +56,9 @@ function makeTool<Shape extends McpToolDefinition['inputShape']>(
     handler: async (args, deps) => {
       const { projectId } = projectInput.parse(args);
       const input = toolInput.parse(args);
-      const store = await getProjectScopedStore(deps, projectId);
+      const store = await getProjectScopedStore(deps, projectId, readOnlyHint);
       const result = await run({ ...input, projectId }, store);
+      if (!readOnlyHint) await syncCanvasStaleFlags(deps.projectStore, projectId, store);
       return { projectId, ...result };
     },
   };
@@ -75,8 +80,9 @@ export function createGlobalAssetsMcpTools(): McpToolDefinition[] {
       true,
       async (args, store) => {
         if (args.key) {
-          const hit = await store.getLookByKey(args.key, args.scope ?? 'global');
-          return { ok: true, key: args.key, scope: args.scope ?? 'global', hit: hit ?? null };
+          const matches = (await store.listLooks({ scope: args.scope })).filter(l => l.key === normalizeLookKey(args.key!));
+          const hit = matches.length === 1 ? matches[0] : undefined;
+          return { ok: true, key: args.key, scope: args.scope, matches, hit: hit ?? null };
         }
         const filter = { baseIds: args.baseIds, includeDrafts: args.includeDrafts };
         if (args.format === 'text') {
@@ -149,7 +155,7 @@ export function createGlobalAssetsMcpTools(): McpToolDefinition[] {
         roleLevel: z.enum(['lead', 'supporting']).optional(),
         name: z.string().min(1),
         aliases: z.array(z.string()).optional(),
-        description: z.string().default(''),
+        description: z.string().optional(),
         anchorPrompt: z.string().optional(),
         sourcePath: z.string().min(1).optional(),
         fileTarget: z.string().min(1).optional(),
@@ -172,8 +178,7 @@ export function createGlobalAssetsMcpTools(): McpToolDefinition[] {
           aliases: args.aliases,
           description: args.description,
           anchorPrompt: args.anchorPrompt,
-          refImages,
-          source: 'user',
+          selectImage: refImages?.[0],
         });
         return { ok: true, asset };
       },
@@ -182,13 +187,13 @@ export function createGlobalAssetsMcpTools(): McpToolDefinition[] {
     makeTool(
       'opentv_upsert_global_look',
       'Upsert Project Shared Derived Look',
-      'Save or update a derived character look (base + outfit + makeup) in the project-scoped library (<projectRoot>/global-assets/). Defaults to status=draft and deduplicates by normalized key+scope.',
+      'Save or update a derived character look (base + outfit + makeup) in the project-scoped library (<projectRoot>/global-assets/). Supply the exact ID to update. Without it a distinct draft is created. Keys are for search only.',
       {
         id: z.string().min(1).optional(),
         baseId: z.string().min(1),
         role: z.string().min(1),
         name: z.string().min(1),
-        description: z.string().default(''),
+        description: z.string().optional(),
         key: z.string().min(1),
         components: z.object({
           base: z.string().min(1),
@@ -217,8 +222,8 @@ export function createGlobalAssetsMcpTools(): McpToolDefinition[] {
           components: args.components,
           key: args.key,
           refImage,
-          scope: args.scope ?? 'global',
-          status: args.status ?? 'draft',
+          scope: args.scope,
+          status: args.status,
           isDefault: args.isDefault,
         });
         return { ok: true, look };
@@ -228,7 +233,7 @@ export function createGlobalAssetsMcpTools(): McpToolDefinition[] {
     makeTool(
       'opentv_assemble_keyframe',
       'Assemble Keyframe Plan (Read-Only)',
-      'Build a Layer-2 keyframe assembly plan from Layer-0 assets and Layer-1 derived looks. Reads live anchorPrompt directly from parent assets (single source of truth), respects maxRefImages (default 12), demotes overflow/no-image/extras to textOnlyItems, and flags stale generated looks.',
+      'Build a Layer-2 keyframe assembly plan from Layer-0 assets and Layer-1 derived looks. Reads live anchorPrompt directly from parent assets (single source of truth), respects maxRefImages (default 12), reports overflow and lost files. Use inlineText alone. Write temporary changes in the image prompt. Resolve missing IDs before execution.',
       {
         shotPrompt: z.string().default(''),
         slots: z.array(

@@ -7,7 +7,7 @@ import {
   type LookMatchDecision,
 } from '../server/global-assets/agent.ts';
 import { seedSampleGlobalLibrary } from '../server/global-assets/seed.ts';
-import { GlobalAssetStore } from '../server/global-assets/store.ts';
+import { GlobalAssetStore, normalizeLookKey } from '../server/global-assets/store.ts';
 
 function parseFlag(argv: string[], name: string): string | undefined {
   const idx = argv.indexOf(name);
@@ -50,10 +50,10 @@ async function main(): Promise<void> {
     }
     case 'lookup': {
       const key = parseFlag(argv, '--key');
-      const scope = (parseFlag(argv, '--scope') as 'global' | 'episode' | undefined) || 'global';
-      if (!key) throw new Error('Usage: lookup --key "主角|常服" [--scope global|episode]');
-      const hit = await store.getLookByKey(key, scope);
-      console.log(JSON.stringify({ ok: true, hit: hit ?? null }, null, 2));
+      const scope = parseFlag(argv, '--scope') as 'global' | 'episode' | undefined;
+      if (!key) throw new Error('Usage: lookup --key "lead|casual" [--scope global|episode]');
+      const matches = (await store.listLooks({ scope })).filter(l => l.key === normalizeLookKey(key));
+      console.log(JSON.stringify({ ok: true, matches, hit: matches.length === 1 ? matches[0] : null }, null, 2));
       return;
     }
     case 'resolve': {
@@ -146,7 +146,7 @@ async function main(): Promise<void> {
         'Commands (zero server-side LLM calls, for external Agent takeover):',
         '  seed                         Seed sample short-drama global library',
         '  compact [--format text|json] [--base-ids id1,id2]  Export compact meta for Agent reading',
-        '  lookup --key "主角|常服" [--scope global|episode]   Exact normalized key lookup',
+        '  lookup --key "lead|casual" [--scope global|episode]   Exact normalized key lookup',
         '  resolve --input <json|file> [--previous-look-ids id1,id2]  Validate & resolve LookMatchDecision',
         '  assemble --input <json|file> [--max-ref-images 12] [--style-prompt "..."]  Build read-only keyframe plan',
         '  acknowledge --look-id <id>   Confirm keeping a generated look image after parent change',

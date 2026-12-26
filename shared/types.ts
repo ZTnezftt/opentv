@@ -20,7 +20,7 @@ import type {
   UiLocale,
   UiThemeMode,
 } from './ui-preferences.ts';
-
+export type { GlobalAssetSlotRef, GlobalAssetNodeSnapshot } from './global-assets.ts';
 export * from './agent-types.ts';
 export * from './local-h3-types.ts';
 export type { NodeStylePresets };

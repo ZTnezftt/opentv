@@ -1,3 +1,6 @@
+import { randomUUID } from 'node:crypto';
+import { changedSources, sourceVersions } from './review.ts';
+import type { GlobalAssetNodeSnapshot } from '../../shared/global-assets.ts';
 import { GlobalAssetStore, normalizeLookKey } from './store.ts';
 import type { GlobalAsset, GlobalLook, LookScope } from './types.ts';
 
@@ -173,8 +176,9 @@ export async function resolveAgentDecision(
     }
 
     // Exact key dedup check: if Agent proposed a look/state that already exists, reuse it directly.
-    const existing = await store.getLookByKey(normalizedKey, scope);
-    if (existing) {
+    const existing = await store.getLookByKey(normalizedKey);
+    if (existing && existing.baseId === base.id && existing.components.outfit === proposal.components.outfit &&
+        existing.components.makeup === proposal.components.makeup) {
       dedupedExistingLooks.push(existing);
       continue;
     }
@@ -211,134 +215,11 @@ export async function resolveAgentDecision(
   };
 }
 
-export interface KeyframeSlotInput {
-  /** Priority order: lead > scene > supporting > prop > extra */
-  slot: 'lead' | 'scene' | 'supporting' | 'prop' | 'extra';
-  /** Derived look/state id (Layer 1) */
-  lookId?: string;
-  /** Or direct base asset id (Layer 0, e.g. prop or [待补图] extra) */
-  assetId?: string;
-  /** Optional inline text fallback when neither look nor asset exists */
-  inlineText?: string;
-}
-
-export interface KeyframeAssemblyPlan {
-  promptSegments: string[];
-  refImages: Array<{ slot: KeyframeSlotInput['slot']; id: string; path: string; label: string }>;
-  textOnlyItems: Array<{ slot: KeyframeSlotInput['slot']; id?: string; reason: 'no_image' | 'truncated_by_limit' | 'inline'; text: string }>;
-  staleLookIds: string[];
-  missingIds: string[];
-}
-
-const SLOT_PRIORITY: Record<KeyframeSlotInput['slot'], number> = {
-  lead: 0,
-  scene: 1,
-  supporting: 2,
-  prop: 3,
-  extra: 4,
-};
-
-export const DEFAULT_MAX_REF_IMAGES = 12;
-
-/**
- * Pure simulation of Layer-2 keyframe assembly from Layer-0 anchors and Layer-1 derived states.
- * Respects `maxRefImages` (default 12) by keeping highest-priority images and demoting overflow items to text prompts.
- * Reads live `anchorPrompt` directly from parent assets so a single edit syncs everywhere.
- */
-export async function buildKeyframeAssemblyPlan(
-  store: GlobalAssetStore,
-  shotPrompt: string,
-  slots: KeyframeSlotInput[],
-  options?: { maxRefImages?: number; stylePrompt?: string },
-): Promise<KeyframeAssemblyPlan> {
-  const maxRefImages = options?.maxRefImages ?? DEFAULT_MAX_REF_IMAGES;
-  const derived = await store.getDerivedIndex();
-  const staleSet = new Set(derived.staleLookIds);
-  const sorted = [...slots].sort((a, b) => SLOT_PRIORITY[a.slot] - SLOT_PRIORITY[b.slot]);
-
-  const refImages: KeyframeAssemblyPlan['refImages'] = [];
-  const textOnlyItems: KeyframeAssemblyPlan['textOnlyItems'] = [];
-  const promptSegments: string[] = [];
-  const staleLookIds: string[] = [];
-  const missingIds: string[] = [];
-
-  if (options?.stylePrompt?.trim()) {
-    promptSegments.push(options.stylePrompt.trim());
-  }
-
-  for (const item of sorted) {
-    if (item.lookId) {
-      const look = await store.getLookById(item.lookId);
-      if (!look) {
-        missingIds.push(item.lookId);
-        continue;
-      }
-      if (staleSet.has(look.id)) staleLookIds.push(look.id);
-      const base = await store.getAssetById(look.baseId);
-      const outfit = look.components.outfit ? await store.getAssetById(look.components.outfit) : undefined;
-      const text = [
-        base?.anchorPrompt || base?.description,
-        outfit?.anchorPrompt || outfit?.description,
-        look.components.makeup,
-        !base?.anchorPrompt && !outfit?.anchorPrompt ? look.description : undefined,
-      ].filter(Boolean).join(', ');
-      if (text) promptSegments.push(`${look.name}: ${text}`);
-
-      if (look.refImage) {
-        if (refImages.length < maxRefImages) {
-          refImages.push({ slot: item.slot, id: look.id, path: look.refImage, label: look.name });
-        } else {
-          textOnlyItems.push({ slot: item.slot, id: look.id, reason: 'truncated_by_limit', text });
-        }
-      } else {
-        textOnlyItems.push({ slot: item.slot, id: look.id, reason: 'no_image', text });
-      }
-      continue;
-    }
-
-    if (item.assetId) {
-      const asset = await store.getAssetById(item.assetId);
-      if (!asset) {
-        missingIds.push(item.assetId);
-        continue;
-      }
-      const text = asset.anchorPrompt || asset.description;
-      if (text) promptSegments.push(`${asset.name}: ${text}`);
-
-      const firstImg = asset.refImages[0];
-      if (firstImg) {
-        if (refImages.length < maxRefImages) {
-          refImages.push({ slot: item.slot, id: asset.id, path: firstImg.path, label: asset.name });
-        } else {
-          textOnlyItems.push({ slot: item.slot, id: asset.id, reason: 'truncated_by_limit', text });
-        }
-      } else {
-        textOnlyItems.push({ slot: item.slot, id: asset.id, reason: 'no_image', text });
-      }
-      continue;
-    }
-
-    if (item.inlineText?.trim()) {
-      const t = item.inlineText.trim();
-      promptSegments.push(t);
-      textOnlyItems.push({ slot: item.slot, reason: 'inline', text: t });
-    }
-  }
-
-  if (shotPrompt.trim()) {
-    promptSegments.push(shotPrompt.trim());
-  }
-
-  return {
-    promptSegments,
-    refImages,
-    textOnlyItems,
-    staleLookIds,
-    missingIds,
-  };
-}
+import { lookPrompt, type KeyframeSlotInput } from './assembly.ts';
+export { buildKeyframeAssemblyPlan, DEFAULT_MAX_REF_IMAGES, type KeyframeAssemblyPlan, type KeyframeSlotInput } from './assembly.ts';
 
 export interface EnsureLookRequest {
+  id?: string;
   /** Normalized key, e.g. "苏晚|婚纱|沾酒污" */
   key: string;
   baseId: string;
@@ -352,7 +233,7 @@ export interface EnsureLookRequest {
   };
   scope: LookScope;
   /** Optional relative file target under global-assets/files/ */
-  fileTarget: string;
+  fileTarget?: string;
 }
 
 export interface EnsureLookResult {
@@ -361,18 +242,9 @@ export interface EnsureLookResult {
   promptUsed?: string;
 }
 
-/**
- * Per-store in-flight deduplication registry so concurrent shots needing the same missing L1 look
- * wait for a single image-generation call instead of spending twice.
- */
+// Only explicit asset creation requests share an in-flight render. Shot assembly is read-only.
 const inFlightLookPromises = new Map<string, Promise<GlobalLook>>();
 
-/**
- * Step 1 of the two-stage derivation pipeline:
- * 1) Cache hit (existing L1 look with refImage) -> reuse immediately with zero generation cost.
- * 2) Cache miss (absent or [待补图]) -> generate from L0 base image + live anchorPrompt + delta prompt,
- *    save into L1 (default status: draft, recording parentVersions), and reuse for all subsequent shots.
- */
 export async function ensureLookImageWithDedup(
   store: GlobalAssetStore,
   request: EnsureLookRequest,
@@ -383,7 +255,7 @@ export async function ensureLookImageWithDedup(
     request: EnsureLookRequest;
   }) => Promise<Buffer>,
 ): Promise<EnsureLookResult> {
-  const inflightKey = `${store.rootDir}::${request.scope}::${normalizeLookKey(request.key)}`;
+  const inflightKey = `${store.rootDir}::${request.id ?? JSON.stringify(request)}`;
   const active = inFlightLookPromises.get(inflightKey);
   if (active) {
     const look = await active;
@@ -395,25 +267,24 @@ export async function ensureLookImageWithDedup(
 
   // Claim the inflight slot synchronously before any await so concurrent callers share this exact promise.
   const task = (async () => {
-    const existing = await store.getLookByKey(request.key, request.scope);
+    const index = await store.readIndex();
+    const existing = index.looks.find(l => request.id ? l.id === request.id :
+      request.fileTarget && l.refImage === request.fileTarget && l.baseId === request.baseId &&
+      l.description === request.description && l.key === normalizeLookKey(request.key));
+    if (existing && existing.baseId !== request.baseId) throw new Error('Look owner mismatch');
     if (existing?.refImage) {
       outcome = 'cache_hit';
       return existing;
     }
 
-    const base = await store.getAssetById(request.baseId);
+    const base = index.assets.find(a => a.id === request.baseId);
     if (!base) {
       throw new Error(`Cannot ensure look "${request.key}": base asset "${request.baseId}" not found.`);
     }
-    const outfit = request.components.outfit ? await store.getAssetById(request.components.outfit) : undefined;
+    const outfit = request.components.outfit ? index.assets.find(a => a.id === request.components.outfit) : undefined;
 
-    promptUsed = [
-      base.anchorPrompt || base.description,
-      outfit?.anchorPrompt || outfit?.description,
-      request.components.makeup || request.description,
-    ]
-      .filter(Boolean)
-      .join(', ');
+    if (request.components.outfit && !outfit) throw new Error('Missing outfit: ' + request.components.outfit);
+    promptUsed = lookPrompt(base, outfit, request);
 
     const imageBytes = await generateFn({
       prompt: promptUsed,
@@ -421,9 +292,10 @@ export async function ensureLookImageWithDedup(
       outfitRefImages: outfit ? outfit.refImages.map(img => img.path) : [],
       request,
     });
-    const savedPath = await store.saveFile(request.fileTarget, imageBytes);
+    const savedPath = await store.saveFile(request.fileTarget ?? `looks/${randomUUID()}.png`, imageBytes);
     return store.upsertLook({
-      id: existing?.id,
+      id: existing?.id ?? request.id,
+      sourceParentVersions: { base: base.version, ...(outfit ? { outfit: outfit.version } : {}) },
       baseId: request.baseId,
       role: request.role,
       name: request.name,
@@ -445,44 +317,14 @@ export async function ensureLookImageWithDedup(
   }
 }
 
-export interface KeyframeSourceSnapshot {
-  /** Version snapshot of assets/looks actually used when this L2 keyframe was generated */
-  assetVersions: Record<string, number>;
-  lookVersions: Record<string, number>;
-  /** Opaque take ID or content hash of the rendered L2 keyframe image */
-  keyframeTakeId: string;
-}
+export type KeyframeSourceSnapshot = GlobalAssetNodeSnapshot;
 
-/**
- * Records a lightweight version-only snapshot (no duplicated prompts) when an L2 keyframe finishes rendering.
- */
 export async function captureKeyframeSourceSnapshot(
   store: GlobalAssetStore,
   slots: KeyframeSlotInput[],
   keyframeTakeId: string,
 ): Promise<KeyframeSourceSnapshot> {
-  const assetVersions: Record<string, number> = {};
-  const lookVersions: Record<string, number> = {};
-
-  for (const slot of slots) {
-    if (slot.lookId) {
-      const look = await store.getLookById(slot.lookId);
-      if (look) {
-        lookVersions[look.id] = look.version;
-        const base = await store.getAssetById(look.baseId);
-        if (base) assetVersions[base.id] = base.version;
-        if (look.components.outfit) {
-          const outfit = await store.getAssetById(look.components.outfit);
-          if (outfit) assetVersions[outfit.id] = outfit.version;
-        }
-      }
-    } else if (slot.assetId) {
-      const asset = await store.getAssetById(slot.assetId);
-      if (asset) assetVersions[asset.id] = asset.version;
-    }
-  }
-
-  return { assetVersions, lookVersions, keyframeTakeId };
+  return sourceVersions(await store.readIndex(), slots, keyframeTakeId);
 }
 
 /**
@@ -500,32 +342,8 @@ export async function checkKeyframeAndVideoStale(
   changedAssetIds: string[];
   videoStale: boolean;
 }> {
-  const changedLookIds: string[] = [];
-  const changedAssetIds: string[] = [];
-
-  for (const [lookId, recordedVersion] of Object.entries(snapshot.lookVersions)) {
-    const current = await store.getLookById(lookId);
-    if (!current || current.version > recordedVersion) {
-      changedLookIds.push(lookId);
-    }
-  }
-
-  for (const [assetId, recordedVersion] of Object.entries(snapshot.assetVersions)) {
-    const current = await store.getAssetById(assetId);
-    if (!current || current.version > recordedVersion) {
-      changedAssetIds.push(assetId);
-    }
-  }
-
-  const videoStale =
-    Boolean(videoSourceKeyframeTakeId) &&
-    videoSourceKeyframeTakeId !== snapshot.keyframeTakeId;
-
   return {
-    keyframeStale: changedLookIds.length > 0 || changedAssetIds.length > 0,
-    changedLookIds,
-    changedAssetIds,
-    videoStale,
+    ...changedSources(await store.readIndex(), snapshot),
+    videoStale: Boolean(videoSourceKeyframeTakeId) && videoSourceKeyframeTakeId !== snapshot.keyframeTakeId,
   };
 }
-

@@ -66,7 +66,7 @@ describe('GlobalAssetStore (Phase 1)', () => {
     });
   });
 
-  it('deduplicates looks by key+scope and keeps a single default per base', async () => {
+  it('updates looks by ID and keeps a single default per base', async () => {
     await withTempStore(async store => {
       await store.upsertAsset({
         id: 'char-a',
@@ -97,8 +97,9 @@ describe('GlobalAssetStore (Phase 1)', () => {
       assert.equal(l1.version, 1);
       assert.equal(l1.isDefault, true);
 
-      // Upserting same normalized key in global scope updates instead of duplicating.
+      // Reuse the ID when revising an existing look.
       const l2 = await store.upsertLook({
+        id: l1.id,
         baseId: 'char-a',
         role: '主角',
         name: '主角·常服',
@@ -179,7 +180,7 @@ describe('GlobalAssetStore (Phase 1)', () => {
       const text = await store.formatCompactMetaText();
       assert.ok(text.includes('char-zhangsan'));
       assert.ok(text.includes('look-zs-injured'));
-      assert.ok(text.includes('默认'));
+      assert.ok(text.includes('default'));
       assert.ok(!text.includes('looks/zs-injured.png'), 'compact meta should omit raw file paths');
 
       const prompt = buildMatchPrompt(text, EVAL_CASES[0].shotText);
@@ -208,7 +209,7 @@ describe('GlobalAssetStore (Phase 1)', () => {
           {
             role: '主角',
             key: ' 主角 | 常服 | 腿伤 ',
-            components: { base: 'char-zhangsan', outfit: 'outfit-casual', makeup: '右腿绷带' },
+            components: { base: 'char-zhangsan', outfit: 'outfit-casual', makeup: '右腿绷带渗血' },
             scope: 'global',
           },
           {
@@ -475,6 +476,9 @@ describe('GlobalAssetStore (Phase 1)', () => {
         description: '冷白荧光灯大厅', anchorPrompt: 'police station lobby cold rain blue light',
       });
 
+      for (const file of ['looks/zs-inj.png', 'looks/lobby-wrecked.png', 'looks/ls.png', 'props/badge.png']) {
+        await store.saveFile(file, Buffer.from('fixture'));
+      }
       // L2: Keyframe assembly with maxRefImages = 2 (should keep lead + scene, demote supporting & prop)
       const plan = await buildKeyframeAssemblyPlan(
         store,
@@ -667,7 +671,8 @@ describe('GlobalAssetStore (Phase 1)', () => {
       assert.deepEqual((await store.getDerivedIndex()).staleLookIds, []);
       const afterAck = await checkKeyframeAndVideoStale(store, snapshot, 'kf-take-1');
       assert.deepEqual(afterAck.changedLookIds, []);
-      assert.deepEqual(afterAck.changedAssetIds, ['char-suwan']);
+      assert.deepEqual(afterAck.changedAssetIds, []);
+      assert.equal(afterAck.keyframeStale, false);
       assert.equal(afterAck.videoStale, false);
 
       // User ACTUALLY regenerates L1 look -> look.version bumps, L2 keyframe detects changedLookIds!

@@ -39,7 +39,7 @@ Check the selected video model's portrait restrictions before choosing how to ge
 1. **3-Second Viral Hook (`rhythm-hook-3s`)**: Shot 1 must open with immediate visual/emotional stakes and a sharp opening line.
 2. **Vertical 9:16 Safe Zone (`comp-vertical-rule-thirds`)**: Frame characters in the upper two-thirds; leave the bottom 20–25% uncluttered for SRT dialogue subtitles.
 3. **Entity Extraction + Consistency Lock**:
-   - For projects using the shared library, read `opentv://skills/global-assets` and check `opentv_list_looks` with the current `projectId`. Register text first. Only create or attach a reference image when the user explicitly requests it. Keep text-only states in the shot prompt to avoid automatic image generation by the current executor. Preserve the existing `StoryEntity` workflow on legacy projects.
+   - For projects using the shared library, read `opentv://skills/global-assets` and check `opentv_list_looks` with the current `projectId`. Register text first. Only create or attach a reference image when the user explicitly requests it. Bind reusable text looks by ID and put temporary changes in the shot prompt. Preserve the existing `StoryEntity` workflow on legacy projects.
    - Run `opentv_extract_entities` on the premise/script first (`createCharacterNodes: true`) to generate `StoryEntity` records with fixed `voiceId`s and turnaround reference images.
    - Enable `consistencyLock` (`locked: true`) on the canvas so every shot keyframe and Ref2V clip automatically inherits character descriptions and reference images.
 4. **A/B Branching & Take History**:

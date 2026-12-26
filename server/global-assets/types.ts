@@ -66,6 +66,7 @@ export interface GlobalLook {
   /** Whether this is the default look when a shot doesn't specify outfit/makeup */
   isDefault?: boolean;
   /** Snapshot of parent asset versions when this look was created/confirmed */
+  sourceParentVersions?: { base?: number; outfit?: number };
   parentVersions?: {
     base?: number;
     outfit?: number;

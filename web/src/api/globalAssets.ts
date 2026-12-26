@@ -237,3 +237,17 @@ export async function reconcileGlobalAssets(
     body: JSON.stringify({}),
   });
 }
+
+export function keepGlobalOutput(projectId: string, canvasId: string, nodeId: string, outputId: string) {
+  return apiRequest(`${projectBasePath(projectId)}/keep`, {
+    method: 'POST', body: JSON.stringify({ canvasId, nodeId, outputId }),
+  });
+}
+
+export function uploadLookImage(projectId: string, lookId: string, file: File) {
+  const body = new FormData();
+  body.set('file', file);
+  return apiRequest(`${projectBasePath(projectId)}/looks/${encodeURIComponent(lookId)}/image`, { method: 'POST', body });
+}
+
+export { projectBasePath as baseEndpoint };

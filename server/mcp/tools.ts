@@ -1,3 +1,4 @@
+import { planSlots } from '../global-assets/executor-bridge.ts';
 import { diagnosticMessage, mutationMessage, publicSnapshot, rejectedInputImage, toolFailure } from './tool-failure.ts';
 import type { McpRetryAction } from '../tracking-inputs.ts';
 import { isOpenDesignVideoTake } from '../../shared/video-take.ts';
@@ -1452,6 +1453,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
       const project = nodeType === 'image' ? await deps.projectStore.getProject(String(args.projectId)) : undefined;
       const routing = await bindNewNodeModel(deps.providers, nodeType, dataPatch, {
         autoSelectVoice: args.autoSelectVoice, signal: deps.signal,
+        globalImageCount: (await planSlots(project, dataPatch.globalAssetSlots))?.refImages.length,
       });
       const { canvas, node } = await deps.projectStore.addNode(
         String(args.projectId), args.canvasId,
@@ -1510,15 +1512,13 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
       const projectId = String(args.projectId);
       const nodeId = String(args.nodeId);
       const expectedRevision = args.expectedRevision ? String(args.expectedRevision) : undefined;
-      const rawDataObj =
-        args.data && typeof args.data === 'object'
-          ? (args.data as Record<string, unknown>)
-          : undefined;
+      const rawDataObj = args.data && typeof args.data === 'object' ? args.data as Record<string, unknown> : undefined;
+      if (rawDataObj?.globalAssetSlots) await planSlots(await deps.projectStore.getProject(projectId),
+        rawDataObj.globalAssetSlots as CanvasNodeData['globalAssetSlots']);
       const hasExplicitModel = args.model !== undefined || rawDataObj?.model !== undefined;
       const hasExplicitProviderId = args.providerId !== undefined || rawDataObj?.providerId !== undefined;
       const hasExplicitMode = args.mode !== undefined || rawDataObj?.mode !== undefined;
-      const hasExplicitAudioTrackKind =
-        args.audioTrackKind !== undefined || rawDataObj?.audioTrackKind !== undefined;
+      const hasExplicitAudioTrackKind = args.audioTrackKind !== undefined || rawDataObj?.audioTrackKind !== undefined;
       const hasModelUpdate =
         hasExplicitModel || hasExplicitProviderId || hasExplicitMode || hasExplicitAudioTrackKind;
       let resolvedBinding:
@@ -1972,22 +1972,16 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
       }
 
       const resolvedBindings = await Promise.all(
-        rawNodes.map((rawNode) => {
-          const aliases = [
-            ...new Set(
-              [rawNode.id, rawNode.key, rawNode.refId].filter(
-                (v): v is string => typeof v === 'string' && v.trim().length > 0,
-              ),
-            ),
-          ];
+        rawNodes.map(async (rawNode) => {
+          const aliases = [...new Set([rawNode.id, rawNode.key, rawNode.refId]
+            .filter((v): v is string => typeof v === 'string' && Boolean(v.trim())))];
           const legacyCount = aliases.reduce((sum, a) => sum + (legacyImgCount.get(a) ?? 0), 0);
           const hasFirst = aliases.some((a) => explicitFirstFrame.has(a)) || legacyCount >= 1;
           const hasLast = aliases.some((a) => explicitLastFrame.has(a)) || legacyCount >= 2;
           const hasRef = aliases.some((a) => incomingRefImage.has(a));
           const hasVidIn = aliases.some((a) => incomingVideoInput.has(a));
-          const mergedData = (rawNode.data && typeof rawNode.data === 'object'
-            ? rawNode.data
-            : {}) as Record<string, unknown>;
+          const mergedData = (rawNode.data && typeof rawNode.data === 'object' ? rawNode.data : {}) as Record<string, unknown>;
+          const plan = await planSlots(project, mergedData.globalAssetSlots as CanvasNodeData['globalAssetSlots']);
           return deps.providers.resolveNodeModelBinding({
             graphMedia: routing?.select,
             nodeType: rawNode.type as NodeType,
@@ -2012,7 +2006,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
             audioTrackKind: audioTrackForBinding({ ...mergedData, ...rawNode }),
             hasFirstFrame: hasFirst,
             hasLastFrame: hasLast,
-            hasReferenceImages: hasRef,
+            hasReferenceImages: hasRef || Boolean(plan?.refImages.length),
             hasVideoInput: hasVidIn,
             aspectRatio: (rawNode.aspectRatio ?? mergedData.aspectRatio) as AspectRatio | undefined,
             resolution:
@@ -2184,6 +2178,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
     title: 'Run Canvas Node',
     description: 'Execute a single canvas node (text/director/image/video/audio/editor) and save generated assets locally.',
     inputShape: {
+      confirmedMissingImages: z.record(z.string(), z.string()).optional().describe('Only after user approval, pass the per-node signatures from the missing-image warning for this run.'),
       projectId: z.string().min(1),
       canvasId: z.string().optional(),
       nodeId: z.string().min(1),
@@ -2219,6 +2214,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
           }),
           autoCreateWorkflow: args.autoCreateWorkflow,
           overrides: args.overrides,
+          confirmedMissingImages: args.confirmedMissingImages,
           canAccessProject: workflowAccess(deps, String(args.projectId)),
           locale: deps.locale, conversationKey: deps.conversationKey,
           signal: deps.signal,
@@ -2251,6 +2247,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
     title: 'Run Canvas Workflow',
     description: 'Run only the named nodes in dependency order. Provide non-empty nodeIds OR all:true for an explicitly authorized whole-canvas run.',
     inputShape: {
+      confirmedMissingImages: z.record(z.string(), z.string()).optional().describe('Only after user approval, pass the per-node signatures from the missing-image warning for this run.'),
       projectId: z.string().min(1),
       canvasId: z.string().optional(),
       nodeIds: z.array(z.string().min(1)).min(1).optional(),
@@ -2276,6 +2273,7 @@ export const OPENTV_MCP_TOOLS: McpToolDefinition[] = [
           }),
           concurrency: args.concurrency,
           stopOnError: args.stopOnError,
+          confirmedMissingImages: args.confirmedMissingImages,
           canAccessProject: workflowAccess(deps, String(args.projectId)),
           locale: deps.locale, conversationKey: deps.conversationKey,
           signal: deps.signal,

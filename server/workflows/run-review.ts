@@ -1,3 +1,5 @@
+import { checkReferenceCount, planSlots } from '../global-assets/executor-bridge.ts';
+import { needsReview } from '../global-assets/review.ts';
 import { transientExecutionKeys } from './node-status.ts';
 import { imageInputKey } from '../../shared/rejected-image.ts';
 import { isVideoEditOrder, workflowEditOrders } from '../../shared/video-order-inputs.ts';
@@ -158,6 +160,16 @@ export async function reviewRun(store: ProjectStore, projectId: string, canvasId
   const verified = new Map<string, string>();
   for (const [i, node] of nodes.entries()) {
     if (recovering.has(node.id)) continue;
+    if (node.type === 'image' && node.data.globalAssetSlots?.length) {
+      const plan = await planSlots(project, node.data.globalAssetSlots);
+      if (plan) {
+        const media = canvasMediaInputs(node, getOrderedIncomingEntries(canvas, node.id), scheduled);
+        checkReferenceCount(media.imageEntries.length + plan.refImages.length, reviewModel(node, models));
+        rows[i].globalInputs = { images: plan.refImages.map(ref => ref.label), text: plan.promptSegments,
+          missing: plan.missingImages, signature: plan.signature };
+      }
+      continue;
+    }
     const takes = node.data.takeHistory ?? [];
     const take = takes[node.data.activeTakeIndex ?? takes.length - 1];
     const assets = node.data.outputAssets;
@@ -239,7 +251,7 @@ export async function reviewRun(store: ProjectStore, projectId: string, canvasId
       const source = refs.length ? await resolveInputAsset(store, refs[0].sourceProjectId || projectId,
         refs[0].relativePath, canAccessProject) : node.data.videoUpscaleUrl;
       rows[i].videoUpscale = await providers.reviewVideoUpscale(node.data, model, source);
-    } else if (rows[i].state === 'confirm') {
+    } else if (rows[i].state === 'confirm' && !rows[i].globalInputs) {
       const { model, providerId, outscale, batchCount, mode, resolution } = node.data;
       const local = await localizeTemplateInputs(store, project, canvas, node, planned, canAccessProject);
       const refs = collectConsumedNodeMediaRefs(local, node, { entities: project.entities, plannedUpstreamNodeIds: planned });
@@ -264,25 +276,7 @@ export async function reviewRun(store: ProjectStore, projectId: string, canvasId
   if ((await import('node:fs')).existsSync(gaIndexPath)) {
     const { GlobalAssetStore } = await import('../global-assets/store.ts');
     const gaIndex = await new GlobalAssetStore(project.rootDir).readIndex();
-    const assetVer = new Map(gaIndex.assets.map(a => [a.id, a.version]));
-    const lookVer = new Map(gaIndex.looks.map(l => [l.id, l.version]));
-    const staleIds: string[] = [];
-    for (const node of canvas.nodes) {
-      if (node.type !== 'image' || !node.data.outputAssets?.length) continue;
-      const snap = node.data.globalAssetSnapshot as
-        | { assetVersions?: Record<string, number>; lookVersions?: Record<string, number> }
-        | undefined;
-      if (!snap) continue;
-      const lookOutdated = Object.entries(snap.lookVersions ?? {}).some(([id, v]) => {
-        const cur = lookVer.get(id);
-        return cur === undefined || cur > v;
-      });
-      const assetOutdated = Object.entries(snap.assetVersions ?? {}).some(([id, v]) => {
-        const cur = assetVer.get(id);
-        return cur === undefined || cur > v;
-      });
-      if (lookOutdated || assetOutdated) staleIds.push(node.id);
-    }
+    const staleIds = canvas.nodes.filter(n => needsReview(gaIndex, canvas, n)).map(n => n.id);
     if (staleIds.length > 0) globalAssetStaleNodeIds = staleIds;
   }
   return {
@@ -300,10 +294,12 @@ export function confirmRun(review: RunReview, confirmation: RunConfirmation, can
   const referenceReviews = new Map<string, ReferenceReview>();
   const upscales = new Map<string, UpscaleReview | VideoUpscaleReview>();
   const overrides = new Map<string, RunChoice>();
+  const confirmedMissingImages: Record<string, string> = Object.create(null);
   const nodeIds: string[] = [];
   for (const row of review.rows) {
     if (row.state === 'reuse') continue;
     nodeIds.push(row.id);
+    if (row.globalInputs?.missing.length) confirmedMissingImages[row.id] = row.globalInputs.signature;
     if (row.videoUpscale) upscales.set(row.id, row.videoUpscale);
     if (row.references) referenceReviews.set(row.id, row.references);
     if (row.upscale) {
@@ -316,10 +312,10 @@ export function confirmRun(review: RunReview, confirmation: RunConfirmation, can
     if (!Object.hasOwn(confirmation.selections, row.id) || !Number.isInteger(index) || !row.choices[index]) throw invalid();
     overrides.set(row.id, row.choices[index]);
   }
-  if (!nodeIds.length || (!referenceReviews.size && !upscales.size && !overrides.size && !review.rows.some(row => row.reusedUpscale)) || Object.keys(confirmation.selections).length !== overrides.size) throw invalid();
+  if (!nodeIds.length || (!referenceReviews.size && !upscales.size && !overrides.size && !review.rows.some(row => row.reusedUpscale || row.globalInputs)) || Object.keys(confirmation.selections).length !== overrides.size) throw invalid();
   const snapshot = { ...canvas, nodes: canvas.nodes.map(n => applyNodeOverrides(n, { ...overrides.get(n.id) })) };
   const recovering = workflowEditOrders(project, canvas.id, review.rows.length > 1 ? snapshot.nodes : []);
   const issue = validateCanvasWorkflowInputs(snapshot, nodeIds, 'zh-CN', project.entities, models, undefined, recovering);
   if (issue) throw new NodeValidationError(issue.message, issue.code);
-  return { nodeIds, overrides, snapshot, upscales, referenceReviews };
+  return { nodeIds, overrides, snapshot, upscales, referenceReviews, confirmedMissingImages };
 }

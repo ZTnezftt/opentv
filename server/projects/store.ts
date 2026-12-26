@@ -1,3 +1,4 @@
+import { resolveAssetMode } from '../global-assets/mode.ts';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash, randomUUID } from 'node:crypto';
 import { settleVideoOrder } from './video-order.ts';
@@ -25,9 +26,8 @@ import lockfile from 'proper-lockfile';
 import type { ProjectAccess } from './source-access.ts';
 import { renameWithRetry } from '../rename-with-retry.ts';
 import { buildAssetUrl, isExternalAssetUrl, isSubtitlePath } from '../../shared/asset-urls.ts';
-import { canvasPortMode } from '../../shared/canvas-ports.ts';
+import { validateNewLipsyncConnections } from './canvas-connections.ts';
 import { OFFICIAL_MATERIAL_PRESETS } from '../../shared/material-presets.ts';
-import { lipsyncConflictIssue, NodeValidationError } from '../../shared/node-validation.ts';
 import type {
   AspectRatio,
   AssetCategory,
@@ -56,29 +56,6 @@ import { storedAssetIndex, storedCanvas } from './asset-paths.ts';
 import { assetIndexDocument, PROJECT_SCHEMA_VERSION, ProjectSchemaError, readProjectFile } from './schema.ts';
 
 export { buildAssetUrl };
-
-function validateNewLipsyncConnections(next: CanvasDocument, previousEdges: CanvasEdge[] = []) {
-  const nodes = new Map(next.nodes.map(node => [node.id, node]));
-  const existing = new Map(previousEdges.map(edge => [edge.id, edge]));
-  const inputs = new Map<string, { source: string; added: boolean }>();
-  for (const edge of next.edges) {
-    const target = nodes.get(edge.target);
-    const source = nodes.get(edge.source);
-    if (target?.type !== 'video' || !source) continue;
-    const channel = source.type === 'editor' ? 'video' : source.type;
-    if (channel !== 'video' && channel !== 'audio') continue;
-    if (canvasPortMode(target) !== 'lipsync') continue;
-    const original = existing.get(edge.id);
-    const added = original?.source !== edge.source || original.target !== edge.target;
-    const key = `${target.id}:${channel}`;
-    const prior = inputs.get(key);
-    if (prior && prior.source !== edge.source && (added || prior.added)) {
-      const issue = lipsyncConflictIssue(target);
-      throw new NodeValidationError(issue.message, issue.code);
-    }
-    inputs.set(key, { source: edge.source, added: added || Boolean(prior?.added) });
-  }
-}
 
 function isPreviewMedia(kind: AssetKind) {
   return kind === 'image' || kind === 'audio' || kind === 'video';
@@ -587,7 +564,7 @@ export class ProjectStore {
 
   async resolveProjectRoot(projectId: string): Promise<string> {
     const allowed = this.readAccess.getStore();
-    if (allowed && !allowed(projectId)) throw new Error(`Project not found: ${projectId}`);
+    if (allowed && !allowed(projectId)) throw Object.assign(new Error(`Project not found: ${projectId}`), { code: 'ENOENT' });
     const id = sanitizeId(projectId);
     const managedPath = path.join(this.projectsRoot, id);
     if (existsSync(path.join(managedPath, 'project.json'))) {
@@ -598,7 +575,7 @@ export class ProjectStore {
     if (record && existsSync(path.join(record.rootDir, 'project.json'))) {
       return record.rootDir;
     }
-    throw new Error(`Project not found: ${projectId}`);
+    throw Object.assign(new Error(`Project not found: ${projectId}`), { code: 'ENOENT' });
   }
 
   private metadata = new FileCache<ProjectMetadata>(512);
@@ -621,7 +598,7 @@ export class ProjectStore {
         const meta = await this.metadata.read(metaPath, () => readProjectFile('project', metaPath));
         if (allowed && !allowed(meta.id)) continue;
         meta.rootDir = path.join(this.projectsRoot, entry.name);
-        projects.push(meta);
+        projects.push(await resolveAssetMode(meta));
         seenIds.add(meta.id);
       } catch (error) {
         if (error instanceof ProjectSchemaError) onSchemaError?.(error.message);
@@ -637,7 +614,7 @@ export class ProjectStore {
         if (allowed && !allowed(meta.id)) continue;
         meta.rootDir = record.rootDir;
         meta.linkedExternal = true;
-        projects.push(meta);
+        projects.push(await resolveAssetMode(meta));
         seenIds.add(meta.id);
       } catch (error) {
         if (error instanceof ProjectSchemaError) onSchemaError?.(error.message);
@@ -655,7 +632,7 @@ export class ProjectStore {
     const rootDir = await this.resolveProjectRoot(projectId);
     const meta = await readProjectFile('project', path.join(rootDir, 'project.json'));
     meta.rootDir = rootDir;
-    return meta;
+    return resolveAssetMode(meta);
   }
 
   async createProject(
@@ -690,6 +667,7 @@ export class ProjectStore {
     });
 
     const project: ProjectMetadata = {
+      assetSystemVersion: 2,
       schemaVersion: PROJECT_SCHEMA_VERSION,
       id,
       name: input.name.trim() || names.project,
@@ -907,6 +885,7 @@ export class ProjectStore {
       };
 
       project = {
+        assetSystemVersion: 2,
         schemaVersion: PROJECT_SCHEMA_VERSION,
         id,
         name: folderName,
@@ -1114,6 +1093,14 @@ export class ProjectStore {
 
     const now = new Date().toISOString();
 
+    if (project.assetSystemVersion === 2 && (patch.nodes || patch.edges) &&
+        (patch.nodes ?? existing.nodes).some(n => n.data.globalAssetSlots?.length || n.data.globalAssetSnapshot || n.data.sourceKeyframeTakeId)) {
+      const { refreshNodes } = await import('../global-assets/review.ts');
+      const { GlobalAssetStore } = await import('../global-assets/store.ts');
+      const merged = { ...existing, ...patch };
+      const nodes = refreshNodes(await new GlobalAssetStore(project.rootDir).readIndex(), merged, existing);
+      if (nodes !== merged.nodes) patch = { ...patch, nodes };
+    }
     const updated: CanvasDocument = attachCanvasRevision({
       ...existing,
       ...patch,
@@ -1177,6 +1164,7 @@ export class ProjectStore {
           await scope.tail;
         }
       });
+      if (!Object.keys(patch).length) return { canvas, meta };
       const updated = await this.updateCanvasUnlocked(projectId, canvas.id, patch, options);
       return { canvas: updated, meta };
     });

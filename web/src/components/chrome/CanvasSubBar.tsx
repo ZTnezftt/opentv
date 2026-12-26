@@ -511,14 +511,14 @@ export function CanvasSubBar({ hostChrome = false, inert = false }: { hostChrome
             })}
           </PopoverContent>
         </Popover>
-        <Button
+        {project.assetSystemVersion !== 1 && <Button
           type="button"
           variant={isLibraryActive ? 'secondary' : 'plain'}
           size="xs"
           className={cn('otv-canvas-action', isLibraryActive && 'active')}
           icon={<RiStackLine size={14} aria-hidden="true" />}
           aria-current={isLibraryActive ? 'page' : undefined}
-          title={isZh ? '项目资产库' : 'Project Library'}
+          title={t.globalAssets.library}
           data-testid="open-project-library-btn"
           style={{
             marginLeft: 'var(--od-space-6)',
@@ -535,8 +535,8 @@ export function CanvasSubBar({ hostChrome = false, inert = false }: { hostChrome
             }
           }}
         >
-          <span>{isZh ? '项目资产库' : 'Library'}</span>
-        </Button>
+          <span>{t.globalAssets.library}</span>
+        </Button>}
       </div>
 
       <div className="otv-row2-right">

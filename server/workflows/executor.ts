@@ -8,7 +8,7 @@ import type { ReferenceReview } from '../../shared/video-references.ts';
 import '../../shared/global-assets.ts';
 import {
   findUpstreamKeyframeTakeId,
-  recordNodeGlobalAssetSnapshot,
+  planSlots, reviewMissing,
   resolveAndMaterializeNodeGlobalAssets,
 } from '../global-assets/executor-bridge.ts';
 import { workflowLevels, referencePlan, withReferenceDependencies } from '../../shared/canvas-inputs.ts';
@@ -1154,11 +1154,13 @@ export class WorkflowExecutor {
     promptParts: string[];
     shots: EditorShot[];
     resolvedMask?: NodeModelValidationContext['resolvedMask'];
+    globalPlan?: Awaited<ReturnType<typeof planSlots>>;
     directImagePaths: string[];
     missingImageInput: boolean;
     frameIssue?: ReturnType<typeof explicitFrameIssue>;
     missingDirectInput: boolean;
     directFirstFramePath?: string;
+    directFirstFrameId?: string;
     directLastFramePath?: string;
     referenceImagePaths: string[];
     videoClipPaths: Array<{ path: string; durationSec?: number; nodeId?: string }>;
@@ -1553,7 +1555,17 @@ export class WorkflowExecutor {
     for (const [abs, meta] of consistency.pathMeta) {
       if (!pathMeta.has(abs)) pathMeta.set(abs, meta);
     }
+    const globalPlan = node.type === 'image' ? await planSlots(project, node.data.globalAssetSlots) : undefined;
     const directImagePaths = allDirectImages.map(img => img.path);
+    if (globalPlan) {
+      const { GlobalAssetStore } = await import('../global-assets/store.ts');
+      const ga = new GlobalAssetStore(project.rootDir);
+      for (const ref of globalPlan.refImages) {
+        const file = ga.resolveFilePath(ref.path);
+        directImagePaths.push(file);
+        pathMeta.set(file, { label: ref.label, relativePath: ref.path });
+      }
+    }
     const mergedRefPaths = new Set(node.type === 'image'
       ? [...directImagePaths, ...consistency.refImagePaths]
       : [...consistency.refImagePaths, ...handleRefImages.map(img => img.path), ...directImagePaths]);
@@ -1566,9 +1578,9 @@ export class WorkflowExecutor {
       missingImageInput: missingImageInput || resolvedImages.length !== imageEntries.length ||
         (normalizeImageMode(node.data.mode, node.data.model) !== 'upscale' && Boolean(consistency.missingRef)),
       shots: node.id === 'adapt-editor' && node.data.burnSubtitles === false ? [] : shots,
-      directImagePaths,
+      directImagePaths, globalPlan,
       frameIssue: explicitFrameIssue(allDirectImages),
-      directFirstFramePath: firstFrame?.path,
+      directFirstFramePath: firstFrame?.path, directFirstFrameId: firstFrame?.ref.id,
       directLastFramePath: lastFrame?.path,
       referenceImagePaths: [...mergedRefPaths],
       videoClipPaths,
@@ -1650,7 +1662,7 @@ export class WorkflowExecutor {
       const imagePaths = imageMode === 'upscale' && !usesRunway(node.data) ? upstream.directImagePaths : [...direct];
       const consistencyImagePaths = imageMode === 'upscale' ? [] : upstream.referenceImagePaths.filter(path => !direct.has(path));
       return {
-        mode: node.data.mode || imageMode,
+        mode: upstream.globalPlan && imageMode !== 'upscale' ? (imagePaths.length ? 'image-to-image' : 'text-to-image') : node.data.mode || imageMode,
         hasReferenceImages: imagePaths.length > 0,
         imagePaths,
         resolvedMask: upstream.resolvedMask,
@@ -1792,10 +1804,8 @@ export class WorkflowExecutor {
     const upstream = await this.collectUpstreamInputs(
       project, canvas, effectiveNode, plannedUpstreamNodeIds, canAccessProject, signal, implicit,
     );
-    const combinedPrompt = await this.composePrompt(
-      effectiveNode,
-      upstream.promptParts,
-    );
+    const combinedPrompt = await this.composePrompt(effectiveNode,
+      [...upstream.promptParts, ...(upstream.globalPlan?.promptSegments ?? [])]);
     const hasDirectOrMissingImage = upstream.directImagePaths.length > 0 || upstream.missingDirectImages.length > 0;
     const hasDirectOrMissingVideo = upstream.videoClipPaths.length > 0 || upstream.missingVideos.length > 0;
     const videoMode = effectiveNode.type === 'video'
@@ -1829,7 +1839,7 @@ export class WorkflowExecutor {
     if (context.videoInputs) trace?.frames(!!firstFramePath, !!lastFramePath);
     await generationStep('read', () => validateInputMedia(this.providers, effectiveNode, context, upstream, mediaItems, videoMode, !!implicit, signal));
     const issue = validateResolvedNodeInputs({
-      node: effectiveNode,
+      node: upstream.globalPlan ? { ...effectiveNode, data: { ...effectiveNode.data, mode: context.mode } } : effectiveNode,
       deferImageModelCheck: Boolean(this.providers.validateMediaBindings),
       videoMode,
       combinedPrompt,
@@ -2050,6 +2060,8 @@ export class WorkflowExecutor {
       }
       throw terminalError;
     };
+    if (!pending && !accepted) await reviewMissing(project, [effectiveNode], options.confirmedMissingImages);
+    const submittedFrame = findUpstreamKeyframeTakeId(canvas, nodeId);
     let invalidInputs: unknown;
     let inputs = accepted || pending ? undefined : await this.prepareAndValidateNodeInputs(
       project, canvas, effectiveNode, undefined, options.signal, options.canAccessProject, options.referenceReviews?.get(nodeId), trace,
@@ -2191,6 +2203,7 @@ export class WorkflowExecutor {
     let pendingStale = false;
     const markOutputChanged = async (updated: CanvasDocument) => {
       pendingStale = false;
+      if (effectiveNode.type === 'image' && effectiveNode.data.globalAssetSlots?.length) return updated;
       const label = updated.nodes.find(n => n.id === nodeId)?.data.label || effectiveNode.type;
       const result = await this.propagateDownstreamStale(project.id, updated, nodeId, `上游节点「${label}」已更新`, revision, runId);
       if (result.staleIds.length) emitEvent({
@@ -2345,13 +2358,15 @@ export class WorkflowExecutor {
       const currentNode = canvas.nodes.find((n) => n.id === nodeId)!;
 
       const updatePatch: Partial<CanvasNode['data']> = {};
-      const saveBatchTake = async (fields: Pick<NodeTake, 'costUsd' | 'outputAssets' | 'aspectRatio' | 'durationSec' | 'mode' | 'outputMetadataSource'>) => {
+      const frameId = validationContext.videoInputs?.image && submittedFrame ? inputs?.upstream.directFirstFrameId : undefined;
+      const saveBatchTake = async (fields: Pick<NodeTake, 'globalAssetSnapshot' | 'costUsd' | 'outputAssets' | 'aspectRatio' | 'durationSec' | 'mode' | 'outputMetadataSource'>) => {
         const take: NodeTake = videoOrder ? { ...videoOrder.take, ...fields } : {
           id: batch?.takeId ?? `take-${randomUUID().slice(0, 6)}`, createdAt: new Date().toISOString(),
           modelId: usedModel, providerId: usedProviderId, prompt: combinedPrompt,
           ...(resolvedTakeResolution !== undefined ? { resolution: resolvedTakeResolution } : {}),
           ...fields,
         };
+        if (frameId) take.sourceKeyframeTakeId = frameId;
         const total = (job.totalCostUsd ?? 0) + (take.costUsd ?? 0);
         canvas = await this.setNodeStatus(project.id, canvas.id, nodeId, 'running',
           existing => intermediateTake(existing, take, total), jobId, revision, runId);
@@ -2517,41 +2532,20 @@ export class WorkflowExecutor {
             ? combinedPrompt ||
               'refine and enhance the input image while preserving subject and composition'
             : combinedPrompt;
+        const plan = inputs?.upstream.globalPlan;
+        const direct = validationContext.imagePaths ?? [];
         const globalAssets = await resolveAndMaterializeNodeGlobalAssets({
-          projectRoot: project.rootDir,
-          projectId: project.id,
-          canvasId: canvas.id,
-          nodeId: effectiveNode.id,
-          basePrompt: baseImagePrompt,
-          slots: effectiveNode.data.globalAssetSlots,
-          projectStore: this.store,
-          generateLookImage: async ({ prompt, referenceImagePaths, request }) => {
-            const lookRes = await this.providers.generateImage({
-              model: requestedModel,
-              ...mediaRoute,
-              prompt,
-              aspectRatio,
-              resolution: effectiveNode.data.resolution,
-              imagePaths: referenceImagePaths.length > 0 ? referenceImagePaths : undefined,
-              mode: referenceImagePaths.length > 0 ? 'image-to-image' : 'text-to-image',
-              idempotencyKey: `${executionIdempotencyKey}-look-${request.key}`,
-              signal: controller.signal,
-            });
-            const first = lookRes.outputs[0];
-            if (!first?.buffer) {
-              throw new Error(`Failed to generate derived L1 look image for "${request.key}".`);
-            }
-            return first.buffer;
-          },
+          project, canvasId: canvas.id, nodeId, projectStore: this.store, plan,
+          basePrompt: baseImagePrompt, confirmed: options.confirmedMissingImages?.[nodeId],
+          direct: plan?.refImages.length ? direct.slice(0, -plan.refImages.length) : direct,
+          labels: inputs?.upstream.pathMeta ?? new Map(), locked: validationContext.consistencyImagePaths ?? [],
         });
         const imagePrompt = applyImageScenarioToPrompt(
           globalAssets ? globalAssets.assembledPrompt : baseImagePrompt,
           effectiveNode.data.imageScenarioId,
           effectiveNode.data.imageBackground,
         );
-        const imagePaths = globalAssets && globalAssets.materializedPaths.length > 0
-          ? Array.from(new Set([...(validationContext.imagePaths ?? []), ...globalAssets.materializedPaths]))
-          : validationContext.imagePaths;
+        const imagePaths = globalAssets?.paths ?? validationContext.imagePaths;
         const batchCount = (pending || choice?.action === 'recover') && batch ? batch.start + 1 : requestedCount;
         // Only an unpainted, director-designated continuous action can
         // inherit pixels. Manual redraws, resets and reverse angles keep their inputs.
@@ -2606,9 +2600,9 @@ export class WorkflowExecutor {
                   outscale: effectiveNode.data.outscale,
                   imagePaths,
                   resolvedMask: validationContext.resolvedMask,
-                  consistencyImagePaths: validationContext.consistencyImagePaths,
+                  consistencyImagePaths: globalAssets ? undefined : validationContext.consistencyImagePaths,
                   seed: batchSeed,
-                  mode: effectiveNode.data.mode || imageMode,
+                  mode: globalAssets ? validationContext.mode : effectiveNode.data.mode || imageMode,
                   idempotencyKey: batchCount > 1 ? `${executionIdempotencyKey}-b${batchIdx}` : executionIdempotencyKey,
                   onProgress: (pct, msg) => {
                     job = this.upsertJob({
@@ -2670,22 +2664,20 @@ export class WorkflowExecutor {
           }
           anyResultOutputs += res.outputs.length;
           if ((batchIdx < batchCount - 1 || (controller.signal.aborted && (batch || batchCount > 1))) && batchRefs.length > 0) {
+            const outputs = batch && batchIdx === batchCount - 1 ? savedRefs : batchRefs;
             await saveBatchTake({
+              ...(globalAssets && { globalAssetSnapshot: { ...globalAssets.snapshot, keyframeTakeId: outputs[0].id } }),
               ...(aspectRatio !== undefined ? { aspectRatio } : {}),
               costUsd: res.costUsd ?? (usedModel ? computeEstimatedCostUsd(usedModel, { count: batchRefs.length }) : 0),
               // Cancellation bypasses the final take below. Keep the same complete selection on the canvas.
-              outputAssets: batch && batchIdx === batchCount - 1 ? savedRefs : batchRefs,
+              outputAssets: outputs,
             });
             batch?.committed(canvas);
           }
         }
         updatePatch.outputAssets = savedRefs;
         if (globalAssets && savedRefs.length > 0) {
-          updatePatch.globalAssetSnapshot = await recordNodeGlobalAssetSnapshot(
-            globalAssets.gaStore,
-            globalAssets.resolvedSlots,
-            savedRefs[0].id,
-          );
+          updatePatch.globalAssetSnapshot = { ...globalAssets.snapshot, keyframeTakeId: savedRefs[0].id };
         }
       } else if (effectiveNode.type === 'video') {
         const videoReview = upscale && 'kind' in upscale ? upscale : undefined;
@@ -2934,10 +2926,7 @@ export class WorkflowExecutor {
           }
         }
         updatePatch.outputAssets = savedRefs;
-        const upstreamKeyframeTakeId = findUpstreamKeyframeTakeId(canvas, effectiveNode.id);
-        if (upstreamKeyframeTakeId) {
-          updatePatch.sourceKeyframeTakeId = upstreamKeyframeTakeId;
-        }
+        updatePatch.sourceKeyframeTakeId = frameId;
         updatePatch.adaptContinuity = undefined;
         if (reader && usedModel?.startsWith('opendesign:') && savedRefs.length === 1 &&
             productionSequence(canvas)?.cuts.some(c => c.left.video.id === nodeId)) {
@@ -3157,6 +3146,8 @@ export class WorkflowExecutor {
         effectiveNode.type === 'video' ||
         effectiveNode.type === 'editor';
       const take: NodeTake = {
+        ...(updatePatch.globalAssetSnapshot && { globalAssetSnapshot: updatePatch.globalAssetSnapshot }),
+        ...(updatePatch.sourceKeyframeTakeId && { sourceKeyframeTakeId: updatePatch.sourceKeyframeTakeId }),
         ...(videoOrder?.take.upscaleNeedsReview && { upscaleNeedsReview: true as const }),
         id: batch?.takeId ?? videoOrder?.take.id ?? `take-${randomUUID().slice(0, 6)}`,
         createdAt: new Date().toISOString(),
@@ -3480,7 +3471,7 @@ export class WorkflowExecutor {
       return { node: updatedNode, canvas: updatedCanvas, ignored: true };
     }
     const nodeLabel = updatedNode.data.label || updatedNode.type;
-    const stalePropagated = await this.propagateDownstreamStale(
+    const stalePropagated = updatedNode.data.globalAssetSlots?.length ? { canvas: updatedCanvas } : await this.propagateDownstreamStale(
       projectId,
       updatedCanvas,
       nodeId,
@@ -3855,6 +3846,7 @@ export class WorkflowExecutor {
         (await import('../../shared/image-mask.ts')).hasPlannedMaskInput(initialCanvas, levels.flat(), project.entities)) {
       throw new NodeValidationError('Check the source and reattach the PNG mask.');
     }
+    await reviewMissing(project, levels.flat().filter(n => !imageStates.get(n.id)?.lookup), options.confirmedMissingImages);
     const totalNodes = levels.reduce((acc, lvl) => acc + lvl.length, 0);
     const requestedConcurrency = options.concurrency ?? 3;
     const concurrency = Number.isInteger(requestedConcurrency) ? Math.max(1, Math.min(4, requestedConcurrency)) : 3;
@@ -3882,7 +3874,7 @@ export class WorkflowExecutor {
         for (const batch of batches) {
           for (const original of batch) {
             const requested = applyNodeOverrides(original, { ...options.reviewedOverrides?.get(original.id) });
-            if (!stopOnError && requested.type !== 'video') {
+            if (!stopOnError && requested.type !== 'video' && !requested.data.globalAssetSlots?.length) {
               if (images && requested.type === 'image') {
                 // Only predict the route. Input validation still belongs to this node, not its siblings.
                 const incoming = getOrderedIncomingEntries(initialCanvas, requested.id);
@@ -3896,7 +3888,7 @@ export class WorkflowExecutor {
             if (imageStates.get(requested.id)?.lookup || restoreOnlyVideoOrder(project, initialCanvas, requested, this.store.mediaBatches)) continue;
             const { node, requiredProviderId } = bindExecutionProvider(requested, options);
             const syncBinding = options.expectedVideoSpecs?.[node.id]?.syncBinding;
-            if (!stopOnError) {
+            if (!stopOnError && !requested.data.globalAssetSlots?.length) {
               await this.providers.preflightSyncVideo?.(node, { mode: resolveCanvasVideoMode(initialCanvas, node),
                 requireProvider: !!requiredProviderId, syncBinding }, options.signal);
               continue;
@@ -4247,7 +4239,7 @@ export class WorkflowExecutor {
               {
                 guarded, editSources, locale: options.locale, ...(imageReservations && { imageReservations }),
                 canAccessProject: options.canAccessProject,
-                referenceReviews: options.referenceReviews,
+                referenceReviews: options.referenceReviews, confirmedMissingImages: options.confirmedMissingImages,
                 upscales: options.upscales,
                 expectedVideoSpecs: options.expectedVideoSpecs,
                 checkLogin: options.checkLogin,

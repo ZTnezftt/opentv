@@ -1410,14 +1410,14 @@ export function validateCanvasNodeInputs(
       directImageCount: refs?.images ?? imageEntries.length,
       hasDirectFirstFrame: Boolean(firstFrame),
       hasDirectLastFrame: Boolean(lastFrame),
-      hasExtraReference: imageEntries.some(({ key }) =>
-        key !== firstFrame?.key && (videoMode !== 'first-last-frame' || key !== lastFrame?.key)),
+      hasExtraReference: imageEntries.some(({ key }) => key !== firstFrame?.key && (videoMode !== 'first-last-frame' || key !== lastFrame?.key)),
       directVideoCount: refs?.videos.length ?? directVideoCount,
       directAudioCount: refs?.audio.length ?? directAudioCount,
     },
     options.locale ?? 'zh-CN',
   );
-  if (resolvedIssue) return resolvedIssue;
+  if (resolvedIssue && !(effectiveNode.type === 'image' && effectiveNode.data.globalAssetSlots?.length &&
+      ['image_i2i_missing_source', 'image_t2i_missing_prompt'].includes(resolvedIssue.code))) return resolvedIssue;
 
   return validateCanvasNodeMediaHealth(canvas, effectiveNode, { ...options, overrides: undefined });
 }

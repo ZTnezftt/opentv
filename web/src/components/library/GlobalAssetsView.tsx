@@ -24,50 +24,8 @@ import { useAppStore } from '../../store/useAppStore';
 import { LazyStyle } from '../common/LazyStyle';
 import globalAssetsCss from './global-assets.css?inline';
 
-type AssetTier = 'character' | 'prop' | 'scene';
-
-interface RefImage {
-  path: string;
-  label?: string;
-}
-
-interface GlobalAsset {
-  id: string;
-  tier: AssetTier;
-  subKind?: string;
-  roleLevel?: string;
-  name: string;
-  aliases?: string[];
-  description: string;
-  anchorPrompt?: string;
-  refImages: RefImage[];
-  source: string;
-  version: number;
-  updatedAt: string;
-}
-
-interface LookComponents {
-  base: string;
-  outfit?: string;
-  makeup?: string;
-}
-
-interface GlobalLook {
-  id: string;
-  baseId: string;
-  role: string;
-  name: string;
-  description: string;
-  components: LookComponents;
-  key: string;
-  refImage?: string;
-  scope: 'global' | 'episode';
-  status: 'draft' | 'confirmed';
-  isDefault?: boolean;
-  parentVersions?: Record<string, number>;
-  version: number;
-  updatedAt: string;
-}
+import { useI18n } from '../../store/useI18n';
+import { baseEndpoint, uploadLookImage, keepGlobalOutput, type GlobalAsset, type GlobalLook, type GlobalAssetTier as AssetTier } from '../../api/globalAssets';
 
 interface GlobalAssetDerived {
   looksByBase: Record<string, string[]>;
@@ -87,12 +45,6 @@ interface LibrarySnapshot {
   derived: GlobalAssetDerived;
 }
 
-const TIER_LABELS: Record<AssetTier, string> = {
-  character: '角色',
-  prop: '道具',
-  scene: '场景',
-};
-
 const EMPTY_DERIVED: GlobalAssetDerived = {
   looksByBase: {},
   looksByOutfit: {},
@@ -103,18 +55,14 @@ const EMPTY_DERIVED: GlobalAssetDerived = {
   rebuiltAt: '',
 };
 
-function baseEndpoint(projectId: string): string {
-  return `/api/projects/${encodeURIComponent(projectId)}/global-assets`;
-}
-
 function assetFileUrl(projectId: string, filePath: string): string {
   return apiUrl(`${baseEndpoint(projectId)}/file?path=${encodeURIComponent(filePath)}`);
 }
 
 async function readJson<T>(res: Response): Promise<T> {
-  const data = (await res.json().catch(() => ({}))) as T & { error?: string };
+  const data = (await res.json()) as T & { error?: string };
   if (!res.ok) {
-    throw new Error(data.error || `请求失败 (${res.status})`);
+    throw new Error(data.error || res.statusText || String(res.status));
   }
   return data;
 }
@@ -139,21 +87,12 @@ function parseAliasesInput(raw: string): string[] | undefined {
   return list.length > 0 ? Array.from(new Set(list)) : undefined;
 }
 
-function makeLookKey(baseId: string, name: string): string {
-  const slug = name
-    .trim()
-    .toLowerCase()
-    .replace(/\s+/g, '-')
-    .replace(/[^a-z0-9\u4e00-\u9fa5_-]/g, '')
-    .slice(0, 24);
-  return `${baseId}:${slug || 'look'}:${Date.now().toString(36)}`;
-}
-
 export function GlobalAssetsView() {
   const { projectId: routeProjectId } = useParams<{ projectId: string }>();
   const navigate = useNavigate();
+  const copy = useI18n().globalAssets;
+  const TIER_LABELS = copy.tiers;
   const activeProjectId = useAppStore((s) => s.activeProjectId);
-  const selectNode = useAppStore((s) => s.selectNode);
   const pushToast = useAppStore((s) => s.pushToast);
   const portal = use(PortalContainer);
 
@@ -171,6 +110,7 @@ export function GlobalAssetsView() {
       nodeId: string;
       label: string;
       nodeType: string;
+      outputId?: string;
       hasOutput: boolean;
       stale: boolean;
     }>>;
@@ -180,6 +120,7 @@ export function GlobalAssetsView() {
       nodeId: string;
       label: string;
       nodeType: string;
+      outputId?: string;
       hasOutput: boolean;
       stale: boolean;
     }>>;
@@ -230,14 +171,14 @@ export function GlobalAssetsView() {
     try {
       const [res, usageRes] = await Promise.all([
         apiFetch(baseEndpoint(projectId)),
-        apiFetch(`${baseEndpoint(projectId)}/usage`).catch(() => null),
+        apiFetch(`${baseEndpoint(projectId)}/usage`),
       ]);
       const data = await readJson<LibrarySnapshot>(res);
       setAssets(Array.isArray(data.assets) ? data.assets : []);
       setLooks(Array.isArray(data.looks) ? data.looks : []);
       setDerived(data.derived ?? EMPTY_DERIVED);
       if (usageRes && usageRes.ok) {
-        const usageData = await usageRes.json().catch(() => null);
+        const usageData = await usageRes.json();
         if (usageData && typeof usageData === 'object') {
           setUsage({
             usageByAssetId: usageData.usageByAssetId ?? {},
@@ -248,7 +189,7 @@ export function GlobalAssetsView() {
       }
       setLoadError(null);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : '加载项目资产库失败';
+      const msg = err instanceof Error ? err.message : copy.loadFailed;
       if (!silent) {
         setLoadError(msg);
       } else {
@@ -257,7 +198,7 @@ export function GlobalAssetsView() {
     } finally {
       if (!silent) setLoading(false);
     }
-  }, [projectId, pushToast]);
+  }, [projectId, pushToast, copy]);
 
   useEffect(() => {
     setSelectedId(null);
@@ -347,7 +288,7 @@ export function GlobalAssetsView() {
     setLookName('');
     setLookDescription('');
     setLookRole(selectedAsset.tier === 'scene' ? 'state' : 'outfit');
-  }, [selectedAsset?.id]);
+  }, [selectedAsset]);
 
   const handleCheckAssets = async () => {
     if (!projectId || checking) return;
@@ -358,9 +299,9 @@ export function GlobalAssetsView() {
       });
       await readJson(res);
       await fetchLibrary(true);
-      pushToast('已完成资产检查', 'success');
+      pushToast(copy.checked, 'success');
     } catch (err) {
-      pushToast(err instanceof Error ? err.message : '检查资产失败', 'error');
+      pushToast(err instanceof Error ? err.message : copy.checkFailed, 'error');
     } finally {
       setChecking(false);
     }
@@ -392,9 +333,9 @@ export function GlobalAssetsView() {
       setNewAliases('');
       setNewDescription('');
       setNewAnchorPrompt('');
-      pushToast('已新建资产', 'success');
+      pushToast(copy.created, 'success');
     } catch (err) {
-      pushToast(err instanceof Error ? err.message : '新建资产失败', 'error');
+      pushToast(err instanceof Error ? err.message : copy.createFailed, 'error');
     } finally {
       setCreating(false);
     }
@@ -420,9 +361,9 @@ export function GlobalAssetsView() {
       });
       await readJson(res);
       await fetchLibrary(true);
-      pushToast('已保存修改', 'success');
+      pushToast(copy.saved, 'success');
     } catch (err) {
-      pushToast(err instanceof Error ? err.message : '保存失败', 'error');
+      pushToast(err instanceof Error ? err.message : copy.saveFailed, 'error');
     } finally {
       setSavingAsset(false);
     }
@@ -448,14 +389,14 @@ export function GlobalAssetsView() {
       }>(res);
       if (data.asset) {
         setAssets((prev) => prev.map((item) => (item.id === data.asset!.id ? data.asset! : item)));
-        setActiveImageIdx(Math.max(0, data.asset.refImages.length - 1));
+        setActiveImageIdx(0);
       } else {
         await fetchLibrary(true);
       }
       if (data.derived) setDerived(data.derived);
-      pushToast('图片已上传', 'success');
+      pushToast(copy.uploaded, 'success');
     } catch (err) {
-      pushToast(err instanceof Error ? err.message : '上传图片失败', 'error');
+      pushToast(err instanceof Error ? err.message : copy.uploadFailed, 'error');
     } finally {
       setUploadingImage(false);
       if (fileInputRef.current) fileInputRef.current.value = '';
@@ -474,9 +415,9 @@ export function GlobalAssetsView() {
       setSelectedId(null);
       setConfirmDeleteAsset(false);
       await fetchLibrary(true);
-      pushToast('已删除资产', 'success');
+      pushToast(copy.deleted, 'success');
     } catch (err) {
-      pushToast(err instanceof Error ? err.message : '删除失败', 'error');
+      pushToast(err instanceof Error ? err.message : copy.deleteFailed, 'error');
     } finally {
       setDeletingAsset(false);
     }
@@ -495,7 +436,7 @@ export function GlobalAssetsView() {
           role: selectedAsset.tier === 'scene' ? 'state' : lookRole,
           name: lookName.trim(),
           description: lookDescription.trim(),
-          key: makeLookKey(selectedAsset.id, lookName),
+          key: [selectedAsset.name, lookName.trim()].join('|'),
           components: { base: selectedAsset.id },
           scope: 'global',
           status: 'draft',
@@ -507,9 +448,9 @@ export function GlobalAssetsView() {
       setLookName('');
       setLookDescription('');
       setLookFormOpen(false);
-      pushToast(selectedAsset.tier === 'scene' ? '已新增场景状态' : '已新增造型', 'success');
+      pushToast(selectedAsset.tier === 'scene' ? copy.stateAdded : copy.lookAdded, 'success');
     } catch (err) {
-      pushToast(err instanceof Error ? err.message : '新增失败', 'error');
+      pushToast(err instanceof Error ? err.message : copy.addFailed, 'error');
     } finally {
       setSavingLook(false);
     }
@@ -537,9 +478,9 @@ export function GlobalAssetsView() {
       });
       await readJson(res);
       await fetchLibrary(true);
-      pushToast(patch.isDefault ? '已设为默认' : '已定稿', 'success');
+      pushToast(patch.isDefault ? copy.madeDefault : copy.approved, 'success');
     } catch (err) {
-      pushToast(err instanceof Error ? err.message : '更新失败', 'error');
+      pushToast(err instanceof Error ? err.message : copy.updateFailed, 'error');
     } finally {
       setBusyLookId(null);
     }
@@ -555,9 +496,9 @@ export function GlobalAssetsView() {
       );
       await readJson(res);
       await fetchLibrary(true);
-      pushToast(`已确认沿用「${look.name}」旧图`, 'success');
+      pushToast(copy.keep + " · " + look.name, 'success');
     } catch (err) {
-      pushToast(err instanceof Error ? err.message : '操作失败', 'error');
+      pushToast(err instanceof Error ? err.message : copy.failed, 'error');
     } finally {
       setBusyLookId(null);
     }
@@ -572,9 +513,9 @@ export function GlobalAssetsView() {
       });
       await readJson(res);
       await fetchLibrary(true);
-      pushToast('已删除', 'success');
+      pushToast(copy.removed, 'success');
     } catch (err) {
-      pushToast(err instanceof Error ? err.message : '删除失败', 'error');
+      pushToast(err instanceof Error ? err.message : copy.deleteFailed, 'error');
     } finally {
       setBusyLookId(null);
     }
@@ -594,9 +535,9 @@ export function GlobalAssetsView() {
       <div className="otv-library-main">
         <div className="otv-library-header">
           <div className="otv-library-title-group">
-            <h1 className="otv-library-title">项目资产库</h1>
+            <h1 className="otv-library-title">{copy.title}</h1>
             <div className="otv-library-subtitle">
-              统一管理全剧角色、道具与场景参考，保持跨集视觉一致性
+              {copy.intro}
             </div>
           </div>
           <div className="otv-library-header-actions">
@@ -609,7 +550,7 @@ export function GlobalAssetsView() {
               data-testid="library-check-btn"
               onClick={() => void handleCheckAssets()}
             >
-              检查资产
+              {copy.check}
             </Button>
             <Button
               type="button"
@@ -619,7 +560,7 @@ export function GlobalAssetsView() {
               data-testid="library-new-btn"
               onClick={openCreateModal}
             >
-              新建
+              {copy.newItem}
             </Button>
           </div>
         </div>
@@ -632,14 +573,14 @@ export function GlobalAssetsView() {
             onValueChange={(value) => setTierFilter(value as typeof tierFilter)}
             className="otv-od-tabs-scroll"
           >
-            <TabsList aria-label="项目资产分类">
+            <TabsList aria-label={copy.category}>
               <TabsIndicator />
               {(
                 [
-                  { id: 'all', label: '全部', count: counts.all },
-                  { id: 'character', label: '角色', count: counts.character },
-                  { id: 'prop', label: '道具', count: counts.prop },
-                  { id: 'scene', label: '场景', count: counts.scene },
+                  { id: 'all', label: copy.all, count: counts.all },
+                  { id: 'character', label: copy.tiers.character, count: counts.character },
+                  { id: 'prop', label: copy.tiers.prop, count: counts.prop },
+                  { id: 'scene', label: copy.tiers.scene, count: counts.scene },
                 ] as const
               ).map((tab) => (
                 <TabsTrigger key={tab.id} value={tab.id}>
@@ -660,7 +601,7 @@ export function GlobalAssetsView() {
                 onClick={() => setOnlyOutdated((v) => !v)}
               >
                 <span className="otv-library-stale-dot" aria-hidden="true" />
-                <span>只看待更新</span>
+                <span>{copy.filter}</span>
                 <span className="otv-pill-count">{outdatedCount}</span>
               </button>
             )}
@@ -669,7 +610,7 @@ export function GlobalAssetsView() {
               <RiSearchLine size={14} className="otv-subtle" aria-hidden="true" />
               <input
                 type="text"
-                placeholder="搜索名称或别名…"
+                placeholder={copy.search}
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
               />
@@ -679,17 +620,17 @@ export function GlobalAssetsView() {
 
         {loading ? (
           <div className="otv-library-empty">
-            <div className="otv-library-empty-desc">正在加载项目资产…</div>
+            <div className="otv-library-empty-desc">{copy.loading}</div>
           </div>
         ) : loadError ? (
           <div className="otv-library-empty">
             <div className="otv-library-empty-icon">
               <RiImageLine size={20} aria-hidden="true" />
             </div>
-            <p className="otv-library-empty-title">资产库暂时无法加载</p>
+            <p className="otv-library-empty-title">{copy.offline}</p>
             <p className="otv-library-empty-desc">{loadError}</p>
             <Button type="button" variant="secondary" size="sm" onClick={() => void fetchLibrary()}>
-              重试
+              {copy.retry}
             </Button>
           </div>
         ) : assets.length === 0 ? (
@@ -697,9 +638,9 @@ export function GlobalAssetsView() {
             <div className="otv-library-empty-icon">
               <RiStackLine size={20} aria-hidden="true" />
             </div>
-            <p className="otv-library-empty-title">还没有项目资产</p>
+            <p className="otv-library-empty-title">{copy.empty}</p>
             <p className="otv-library-empty-desc">
-              先新建核心角色、道具或场景，并上传参考图，作为后续分镜与画面的视觉基准。
+              {copy.hint}
             </p>
             <Button
               type="button"
@@ -708,13 +649,13 @@ export function GlobalAssetsView() {
               icon={<RiAddLine size={14} aria-hidden="true" />}
               onClick={openCreateModal}
             >
-              新建
+              {copy.newItem}
             </Button>
           </div>
         ) : filteredAssets.length === 0 ? (
           <div className="otv-library-empty">
-            <p className="otv-library-empty-title">没有符合筛选条件的资产</p>
-            <p className="otv-library-empty-desc">尝试切换分类或清空搜索词。</p>
+            <p className="otv-library-empty-title">{copy.noResults}</p>
+            <p className="otv-library-empty-desc">{copy.resetHint}</p>
             <Button
               type="button"
               variant="secondary"
@@ -725,7 +666,7 @@ export function GlobalAssetsView() {
                 setOnlyOutdated(false);
               }}
             >
-              重置筛选
+              {copy.reset}
             </Button>
           </div>
         ) : (
@@ -735,9 +676,9 @@ export function GlobalAssetsView() {
               const outdated = isAssetOutdated(asset);
               const missingImage = asset.refImages.length === 0;
               const statusPill = outdated
-                ? { label: '需更新', warning: true }
+                ? { label: copy.review, warning: true }
                 : missingImage
-                  ? { label: '待补图', warning: false }
+                  ? { label: copy.textOnly, warning: false }
                   : null;
               const lookCount = (looksByAssetId.get(asset.id) ?? []).length;
               const selected = asset.id === selectedId;
@@ -779,7 +720,7 @@ export function GlobalAssetsView() {
                       <span>{TIER_LABELS[asset.tier]}</span>
                       {lookCount > 0 && (
                         <span>
-                          {asset.tier === 'scene' ? `${lookCount} 个状态` : `${lookCount} 套造型`}
+                          {asset.tier === 'scene' ? lookCount + " " + copy.states : lookCount + " " + copy.looks}
                         </span>
                       )}
                     </div>
@@ -792,7 +733,7 @@ export function GlobalAssetsView() {
       </div>
 
       {selectedAsset && (
-        <aside className="otv-library-drawer" aria-label="资产详情" data-testid="library-detail-drawer">
+        <aside className="otv-library-drawer" aria-label={copy.details} data-testid="library-detail-drawer">
           <div className="otv-library-drawer-header">
             <div className="otv-library-drawer-title">
               <strong title={selectedAsset.name}>{selectedAsset.name}</strong>
@@ -802,7 +743,7 @@ export function GlobalAssetsView() {
               type="button"
               variant="ghost"
               size="sm"
-              aria-label="关闭详情"
+              aria-label={copy.closeDetails}
               icon={<RiCloseLine size={16} aria-hidden="true" />}
               onClick={() => setSelectedId(null)}
             />
@@ -831,7 +772,7 @@ export function GlobalAssetsView() {
                       key={img.path}
                       type="button"
                       className={cn('otv-library-thumb-btn', idx === activeImageIdx && 'is-active')}
-                      aria-label={img.label ?? `参考图 ${idx + 1}`}
+                      aria-label={img.label ?? copy.reference + " " + (idx + 1)}
                       onClick={() => setActiveImageIdx(idx)}
                     >
                       <img src={assetFileUrl(projectId, img.path)} alt={img.label ?? selectedAsset.name} />
@@ -860,16 +801,16 @@ export function GlobalAssetsView() {
                   data-testid="library-upload-image-btn"
                   onClick={() => fileInputRef.current?.click()}
                 >
-                  上传图片
+                  {copy.uploadImage}
                 </Button>
                 {selectedAsset.refImages.length > 0 && (
-                  <span className="otv-library-hint-row">已上传 {selectedAsset.refImages.length} 张</span>
+                  <span className="otv-library-hint-row">{copy.uploaded} · {selectedAsset.refImages.length}</span>
                 )}
               </div>
             </div>
 
             <div className="otv-library-field">
-              <label className="otv-library-label" htmlFor="lib-edit-name">名称</label>
+              <label className="otv-library-label" htmlFor="lib-edit-name">{copy.name}</label>
               <input
                 id="lib-edit-name"
                 className="otv-input"
@@ -879,18 +820,18 @@ export function GlobalAssetsView() {
             </div>
 
             <div className="otv-library-field">
-              <label className="otv-library-label" htmlFor="lib-edit-aliases">别名</label>
+              <label className="otv-library-label" htmlFor="lib-edit-aliases">{copy.aliases}</label>
               <input
                 id="lib-edit-aliases"
                 className="otv-input"
-                placeholder="多个别名用逗号分隔"
+                placeholder={copy.aliasHint}
                 value={draftAliases}
                 onChange={(e) => setDraftAliases(e.target.value)}
               />
             </div>
 
             <div className="otv-library-field">
-              <label className="otv-library-label" htmlFor="lib-edit-desc">描述</label>
+              <label className="otv-library-label" htmlFor="lib-edit-desc">{copy.description}</label>
               <textarea
                 id="lib-edit-desc"
                 className="otv-library-textarea"
@@ -901,11 +842,11 @@ export function GlobalAssetsView() {
             </div>
 
             <div className="otv-library-field">
-              <label className="otv-library-label" htmlFor="lib-edit-anchor">锚定提示词</label>
+              <label className="otv-library-label" htmlFor="lib-edit-anchor">{copy.anchor}</label>
               <textarea
                 id="lib-edit-anchor"
                 className="otv-library-textarea"
-                placeholder="固定外貌、材质、光影或特征描述，确保画面稳定一致…"
+                placeholder={copy.anchorHint}
                 value={draftAnchorPrompt}
                 onChange={(e) => setDraftAnchorPrompt(e.target.value)}
               />
@@ -921,14 +862,14 @@ export function GlobalAssetsView() {
                 data-testid="library-save-asset-btn"
                 onClick={() => void handleSaveAsset()}
               >
-                保存修改
+                {copy.saveChanges}
               </Button>
             </div>
 
             <div className="otv-library-section">
               <div className="otv-library-section-head">
                 <span className="otv-library-section-title">
-                  {selectedAsset.tier === 'scene' ? '场景状态' : '衍生造型'}
+                  {selectedAsset.tier === 'scene' ? copy.sceneStates : copy.derived}
                 </span>
                 <Button
                   type="button"
@@ -938,7 +879,7 @@ export function GlobalAssetsView() {
                   data-testid="library-add-look-btn"
                   onClick={() => setLookFormOpen((v) => !v)}
                 >
-                  新增
+                  {copy.add}
                 </Button>
               </div>
 
@@ -946,7 +887,7 @@ export function GlobalAssetsView() {
                 <form className="otv-library-look-form" onSubmit={(e) => void handleCreateLook(e)}>
                   <input
                     className="otv-input"
-                    placeholder={selectedAsset.tier === 'scene' ? '例如：夜晚暴雨、清晨逆光' : '例如：黑色礼服、战损造型'}
+                    placeholder={selectedAsset.tier === 'scene' ? copy.sceneExample : copy.lookExample}
                     value={lookName}
                     onChange={(e) => setLookName(e.target.value)}
                     autoFocus
@@ -954,16 +895,16 @@ export function GlobalAssetsView() {
                   <textarea
                     className="otv-library-textarea"
                     style={{ minHeight: 56 }}
-                    placeholder="补充变化细节（可选）"
+                    placeholder={copy.extra}
                     value={lookDescription}
                     onChange={(e) => setLookDescription(e.target.value)}
                   />
                   <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 'var(--od-space-6)' }}>
                     <Button type="button" variant="secondary" size="xs" onClick={() => setLookFormOpen(false)}>
-                      取消
+                      {copy.cancel}
                     </Button>
                     <Button type="submit" variant="primary" size="xs" loading={savingLook} disabled={!lookName.trim()}>
-                      保存
+                      {copy.save}
                     </Button>
                   </div>
                 </form>
@@ -972,8 +913,8 @@ export function GlobalAssetsView() {
               {selectedLooks.length === 0 ? (
                 <div className="otv-library-hint-row">
                   {selectedAsset.tier === 'scene'
-                    ? '暂无不同时段或天气状态'
-                    : '暂无衍生造型'}
+                    ? copy.noStates
+                    : copy.noLooks}
                 </div>
               ) : (
                 <div className="otv-library-look-list">
@@ -990,18 +931,33 @@ export function GlobalAssetsView() {
                             )}
                           </div>
                           <div className="otv-library-look-badges">
-                            {look.isDefault && <span className="otv-badge">默认</span>}
+                            {look.isDefault && <span className="otv-badge">{copy.defaultLabel}</span>}
                             {isStale ? (
-                              <span className="otv-badge" style={{ color: 'var(--otv-warning)' }}>需更新</span>
+                              <span className="otv-badge" style={{ color: 'var(--otv-warning)' }}>{copy.review}</span>
                             ) : look.status === 'confirmed' ? (
-                              <span className="otv-badge otv-badge-success">已定稿</span>
+                              <span className="otv-badge otv-badge-success">{copy.approved}</span>
                             ) : (
-                              <span className="otv-badge">草稿</span>
+                              <span className="otv-badge">{copy.draft}</span>
                             )}
                           </div>
                         </div>
 
+                        {look.refImage && <img width={72} alt={look.name} src={assetFileUrl(projectId, look.refImage)} />}
                         <div className="otv-library-look-actions">
+                          <label>{copy.upload}
+                            <input type="file" accept="image/*" disabled={busy} onChange={async e => {
+                              const file = e.target.files?.[0];
+                              if (!file) return;
+                              e.target.value = '';
+                              setBusyLookId(look.id);
+                              try {
+                                await uploadLookImage(projectId, look.id, file);
+                                await fetchLibrary(true);
+                              } catch (error) {
+                                pushToast(String(error), 'error');
+                              } finally { setBusyLookId(null); }
+                            }} />
+                          </label>
                           {isStale && (
                             <Button
                               type="button"
@@ -1011,7 +967,7 @@ export function GlobalAssetsView() {
                               data-testid={`library-ack-look-${look.id}`}
                               onClick={() => void handleAcknowledgeLook(look)}
                             >
-                              沿用旧图
+                              {copy.reuse}
                             </Button>
                           )}
                           {look.status !== 'confirmed' && (
@@ -1023,7 +979,7 @@ export function GlobalAssetsView() {
                               icon={<RiCheckLine size={12} aria-hidden="true" />}
                               onClick={() => void handleUpdateLook(look, { status: 'confirmed' })}
                             >
-                              定稿
+                              {copy.confirm}
                             </Button>
                           )}
                           {!look.isDefault && (
@@ -1034,7 +990,7 @@ export function GlobalAssetsView() {
                               disabled={busy}
                               onClick={() => void handleUpdateLook(look, { isDefault: true })}
                             >
-                              设为默认
+                              {copy.setDefault}
                             </Button>
                           )}
                           <IconButton
@@ -1042,8 +998,8 @@ export function GlobalAssetsView() {
                             variant="ghost"
                             size="xs"
                             disabled={busy}
-                            aria-label={`删除 ${look.name}`}
-                            title="删除"
+                            aria-label={copy.remove + " " + look.name}
+                            title={copy.remove}
                             icon={<RiDeleteBinLine size={13} aria-hidden="true" />}
                             onClick={() => void handleDeleteLook(look.id)}
                           />
@@ -1069,11 +1025,11 @@ export function GlobalAssetsView() {
                 <div className="otv-library-section" data-testid="library-canvas-usage">
                   <div className="otv-library-section-head">
                     <span className="otv-library-section-title">
-                      画布引用（{combined.length}）
+                      {copy.usage} ({combined.length})
                     </span>
                   </div>
                   {combined.length === 0 ? (
-                    <div className="otv-library-hint-row">暂无画布分镜节点引用此资产</div>
+                    <div className="otv-library-hint-row">{copy.noUsage}</div>
                   ) : (
                     <div className="otv-library-look-list">
                       {combined.map((item) => (
@@ -1082,26 +1038,36 @@ export function GlobalAssetsView() {
                           className="otv-library-look-item"
                           style={{ cursor: 'pointer' }}
                           onClick={() => {
-                            navigate(buildWorkspacePath(projectId, 'canvas', item.canvasId));
-                            selectNode(item.nodeId);
+                            navigate(buildWorkspacePath(projectId, 'canvas', item.canvasId), {
+                              state: { assetFocus: { projectId, canvasId: item.canvasId, nodeId: item.nodeId } },
+                            });
                           }}
                         >
                           <div className="otv-library-look-head">
                             <div style={{ minWidth: 0 }}>
                               <div className="otv-library-look-name">{item.label}</div>
                               <div className="otv-library-look-desc">
-                                {item.canvasName} · {item.nodeType === 'video' ? 'L3 视频' : 'L2 首帧'}
+                                {item.canvasName} · {item.nodeType === 'video' ? copy.video : copy.frame}
                               </div>
                             </div>
                             <div className="otv-library-look-badges">
                               {item.stale ? (
-                                <span className="otv-badge" style={{ color: 'var(--otv-warning)' }}>待处理</span>
+                                <span className="otv-badge" style={{ color: 'var(--otv-warning)' }}>{copy.pending}</span>
                               ) : item.hasOutput ? (
-                                <span className="otv-badge otv-badge-success">已生成</span>
+                                <span className="otv-badge otv-badge-success">{copy.done}</span>
                               ) : (
-                                <span className="otv-badge">未生成</span>
+                                <span className="otv-badge">{copy.todo}</span>
                               )}
-                              <span className="otv-badge">定位</span>
+                              {item.stale && item.outputId && (
+                                <Button size="xs" variant="secondary" onClick={async e => {
+                                  e.stopPropagation();
+                                  try {
+                                    await keepGlobalOutput(projectId, item.canvasId, item.nodeId, item.outputId!);
+                                    await fetchLibrary(true);
+                                  } catch (error) { pushToast(String(error), 'error'); }
+                                }}>{copy.keep}</Button>
+                              )}
+                              <span className="otv-badge">{copy.locate}</span>
                             </div>
                           </div>
                         </div>
@@ -1115,7 +1081,7 @@ export function GlobalAssetsView() {
             <div className="otv-library-danger-zone">
               {confirmDeleteAsset ? (
                 <>
-                  <span className="otv-library-hint-row">确认删除「{selectedAsset.name}」？</span>
+                  <span className="otv-library-hint-row">{copy.remove} · {selectedAsset.name}?</span>
                   <div style={{ display: 'flex', gap: 'var(--od-space-6)' }}>
                     <Button
                       type="button"
@@ -1124,7 +1090,7 @@ export function GlobalAssetsView() {
                       disabled={deletingAsset}
                       onClick={() => setConfirmDeleteAsset(false)}
                     >
-                      取消
+                      {copy.cancel}
                     </Button>
                     <Button
                       type="button"
@@ -1133,13 +1099,13 @@ export function GlobalAssetsView() {
                       loading={deletingAsset}
                       onClick={() => void handleDeleteAsset()}
                     >
-                      确认删除
+                      {copy.confirmDelete}
                     </Button>
                   </div>
                 </>
               ) : (
                 <>
-                  <span className="otv-library-hint-row">与画布联动待阶段三接入</span>
+                  <span className="otv-library-hint-row">{copy.deleteHint}</span>
                   <Button
                     type="button"
                     variant="ghost"
@@ -1147,7 +1113,7 @@ export function GlobalAssetsView() {
                     icon={<RiDeleteBinLine size={13} aria-hidden="true" />}
                     onClick={() => setConfirmDeleteAsset(true)}
                   >
-                    删除资产
+                    {copy.deleteAsset}
                   </Button>
                 </>
               )}
@@ -1161,13 +1127,13 @@ export function GlobalAssetsView() {
           <Dialog.Viewport className="otv-modal-backdrop">
             <Dialog.Popup className="otv-modal" style={{ width: 'min(440px, calc(100vw - 32px))' }} data-testid="library-create-modal">
               <div className="otv-modal-header">
-                <Dialog.Title className="otv-modal-title">新建资产</Dialog.Title>
+                <Dialog.Title className="otv-modal-title">{copy.newAsset}</Dialog.Title>
                 <Dialog.Close
                   render={
                     <IconButton
                       variant="ghost"
                       size="sm"
-                      aria-label="关闭"
+                      aria-label={copy.close}
                       icon={<RiCloseLine size={16} aria-hidden="true" />}
                     />
                   }
@@ -1176,7 +1142,7 @@ export function GlobalAssetsView() {
 
               <form className="otv-library-modal-body" onSubmit={(e) => void handleCreateAsset(e)}>
                 <div className="otv-library-field">
-                  <span className="otv-library-label">类型</span>
+                  <span className="otv-library-label">{copy.type}</span>
                   <div className="otv-library-tier-picker">
                     {(['character', 'prop', 'scene'] as const).map((tier) => (
                       <button
@@ -1193,16 +1159,16 @@ export function GlobalAssetsView() {
                 </div>
 
                 <div className="otv-library-field">
-                  <label className="otv-library-label" htmlFor="lib-new-name">名称</label>
+                  <label className="otv-library-label" htmlFor="lib-new-name">{copy.name}</label>
                   <input
                     id="lib-new-name"
                     className="otv-input"
                     placeholder={
                       newTier === 'character'
-                        ? '例如：林晚'
+                        ? copy.personExample
                         : newTier === 'prop'
-                          ? '例如：旧怀表'
-                          : '例如：雨夜天台'
+                          ? copy.propExample
+                          : copy.locationExample
                     }
                     value={newName}
                     onChange={(e) => setNewName(e.target.value)}
@@ -1212,34 +1178,34 @@ export function GlobalAssetsView() {
                 </div>
 
                 <div className="otv-library-field">
-                  <label className="otv-library-label" htmlFor="lib-new-aliases">别名（可选）</label>
+                  <label className="otv-library-label" htmlFor="lib-new-aliases">{copy.optionalAliases}</label>
                   <input
                     id="lib-new-aliases"
                     className="otv-input"
-                    placeholder="多个别名用逗号分隔"
+                    placeholder={copy.aliasHint}
                     value={newAliases}
                     onChange={(e) => setNewAliases(e.target.value)}
                   />
                 </div>
 
                 <div className="otv-library-field">
-                  <label className="otv-library-label" htmlFor="lib-new-desc">描述</label>
+                  <label className="otv-library-label" htmlFor="lib-new-desc">{copy.description}</label>
                   <textarea
                     id="lib-new-desc"
                     className="otv-library-textarea"
                     style={{ minHeight: 68 }}
-                    placeholder="简要说明定位、气质或使用场景"
+                    placeholder={copy.descriptionHint}
                     value={newDescription}
                     onChange={(e) => setNewDescription(e.target.value)}
                   />
                 </div>
 
                 <div className="otv-library-field">
-                  <label className="otv-library-label" htmlFor="lib-new-anchor">锚定提示词（可选）</label>
+                  <label className="otv-library-label" htmlFor="lib-new-anchor">{copy.optionalAnchor}</label>
                   <textarea
                     id="lib-new-anchor"
                     className="otv-library-textarea"
-                    placeholder="固定视觉特征，创建后也可随时补充"
+                    placeholder={copy.optionalAnchorHint}
                     value={newAnchorPrompt}
                     onChange={(e) => setNewAnchorPrompt(e.target.value)}
                   />
@@ -1247,7 +1213,7 @@ export function GlobalAssetsView() {
 
                 <div className="otv-library-modal-footer">
                   <Button type="button" variant="secondary" size="sm" onClick={() => setCreateOpen(false)}>
-                    取消
+                    {copy.cancel}
                   </Button>
                   <Button
                     type="submit"
@@ -1257,7 +1223,7 @@ export function GlobalAssetsView() {
                     disabled={!newName.trim()}
                     data-testid="library-create-submit-btn"
                   >
-                    创建
+                    {copy.create}
                   </Button>
                 </div>
               </form>

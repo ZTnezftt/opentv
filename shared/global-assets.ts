@@ -8,7 +8,7 @@ export interface GlobalAssetSlotRef {
   assetId?: string;
   /** Optional inline text fallback (e.g. one-off extra or prompt-only state) */
   inlineText?: string;
-  /** Optional Step-1 ensure spec when a reusable L1 look does not exist yet */
+  /** Legacy description and parent references, interpreted without generating a look */
   ensure?: {
     key: string;
     baseId: string;
@@ -23,6 +23,9 @@ export interface GlobalAssetSlotRef {
 
 export interface GlobalAssetNodeSnapshot {
   /** Recorded L0 asset versions used when this node last generated */
+  directAssetIds?: string[];
+  referenceIds?: string[];
+  missingImages?: string[];
   assetVersions: Record<string, number>;
   /** Recorded L1 look/state versions used when this node last generated */
   lookVersions: Record<string, number>;
@@ -31,7 +34,19 @@ export interface GlobalAssetNodeSnapshot {
 }
 
 declare module './types.ts' {
+  interface ProjectMetadata {
+    assetSystemVersion?: 1 | 2;
+  }
+  interface StoryEntity {
+    identityPrompt?: string;
+    initialOutfit?: string;
+  }
+  interface NodeTake {
+    globalAssetSnapshot?: GlobalAssetNodeSnapshot;
+    sourceKeyframeTakeId?: string;
+  }
   interface CanvasNodeData {
+    globalAssetApproval?: { output: string; snapshot?: GlobalAssetNodeSnapshot; frameId?: string };
     /** Opt-in: bind project-scoped shared asset library slots to an image node. */
     globalAssetSlots?: GlobalAssetSlotRef[];
     /** Recorded version snapshot after an opted-in L2 image node renders. */

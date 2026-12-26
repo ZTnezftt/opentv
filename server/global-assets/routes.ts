@@ -1,3 +1,6 @@
+import { HTTPException } from 'hono/http-exception';
+import { missingIndexMessage, missingLibrary } from './mode.ts';
+import { keepOutput, needsReview, syncCanvasStaleFlags, upstreamFrame } from './review.ts';
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
@@ -59,7 +62,6 @@ function emptyDerivedIndex(): GlobalAssetDerivedIndex {
 function isNotFoundError(error: unknown): boolean {
   const code = (error as NodeJS.ErrnoException)?.code;
   if (code === 'ENOENT') return true;
-  if (error instanceof Error && /project not found/i.test(error.message)) return true;
   return false;
 }
 
@@ -104,55 +106,14 @@ export function registerGlobalAssetsRoutes(app: Hono, deps: GlobalAssetsRouteDep
 
     try {
       const project = await deps.store.getProject(projectId);
-      if (!project.rootDir) return null;
+      if (!project.rootDir || (project.assetSystemVersion === 1 && c.req.method !== 'GET')) return null;
+      if (project.assetSystemVersion === 2 && await missingLibrary(project)) {
+        throw new HTTPException(409, { res: c.json({ error: missingIndexMessage }, 409) });
+      }
       return { projectId: project.id, gaStore: new GlobalAssetStore(project.rootDir) };
     } catch (error) {
       if (isNotFoundError(error)) return null;
       throw error;
-    }
-  };
-
-  const syncCanvasStaleFlags = async (projectId: string, gaStore: GlobalAssetStore) => {
-    try {
-      const index = await gaStore.readIndex();
-      const assetVer = new Map(index.assets.map(a => [a.id, a.version]));
-      const lookVer = new Map(index.looks.map(l => [l.id, l.version]));
-      const canvases = await deps.store.listCanvases(projectId).catch(() => []);
-      for (const meta of canvases) {
-        const canvas = await deps.store.getCanvas(projectId, meta.id).catch(() => undefined);
-        if (!canvas) continue;
-        let changed = false;
-        const nextNodes = canvas.nodes.map(node => {
-          if (node.type !== 'image' || !node.data.outputAssets?.length) return node;
-          const snap = node.data.globalAssetSnapshot as
-            | { assetVersions?: Record<string, number>; lookVersions?: Record<string, number> }
-            | undefined;
-          if (!snap) return node;
-          const lookOutdated = Object.entries(snap.lookVersions ?? {}).some(([id, v]) => {
-            const cur = lookVer.get(id);
-            return cur === undefined || cur > v;
-          });
-          const assetOutdated = Object.entries(snap.assetVersions ?? {}).some(([id, v]) => {
-            const cur = assetVer.get(id);
-            return cur === undefined || cur > v;
-          });
-          if (lookOutdated || assetOutdated) {
-            if (node.data.stale !== true || node.data.staleReason !== '上游全局资产已更新') {
-              changed = true;
-              return {
-                ...node,
-                data: { ...node.data, stale: true, staleReason: '上游全局资产已更新' },
-              };
-            }
-          }
-          return node;
-        });
-        if (changed) {
-          await deps.store.updateCanvas(projectId, canvas.id, { nodes: nextNodes });
-        }
-      }
-    } catch {
-      // Never fail asset/look writes due to optional canvas badge sync.
     }
   };
 
@@ -227,54 +188,28 @@ export function registerGlobalAssetsRoutes(app: Hono, deps: GlobalAssetsRouteDep
     }
 
     const index = await gaStore.readIndex();
-    const assetVersionById = new Map(index.assets.map(a => [a.id, a.version]));
-    const lookVersionById = new Map(index.looks.map(l => [l.id, l.version]));
-    const canvases = await deps.store.listCanvases(projectId).catch(() => []);
+    const canvases = await deps.store.listCanvases(projectId);
     const staleNodeKeys = new Set<string>();
 
     for (const meta of canvases) {
-      const canvas = await deps.store.getCanvas(projectId, meta.id).catch(() => undefined);
+      const canvas = await deps.store.getCanvas(projectId, meta.id);
       if (!canvas) continue;
-      const nodesById = new Map(canvas.nodes.map(n => [n.id, n]));
+
 
       for (const node of canvas.nodes) {
-        const slots = (node.data.globalAssetSlots ?? []) as Array<{ assetId?: string; lookId?: string }>;
+        const origin = node.type === 'video' ? upstreamFrame(canvas, node.id) : node;
+        const slots = (origin?.data.globalAssetSlots ?? []) as Array<{ assetId?: string; lookId?: string }>;
         const snap = node.data.globalAssetSnapshot as
           | { assetVersions?: Record<string, number>; lookVersions?: Record<string, number>; keyframeTakeId?: string }
           | undefined;
         const hasOutput = Boolean(node.data.outputAssets?.length);
 
-        let isNodeStale = false;
-        if (hasOutput && node.type === 'image' && snap) {
-          for (const [id, ver] of Object.entries(snap.lookVersions ?? {})) {
-            const cur = lookVersionById.get(id);
-            if (cur === undefined || cur > ver) isNodeStale = true;
-          }
-          for (const [id, ver] of Object.entries(snap.assetVersions ?? {})) {
-            const cur = assetVersionById.get(id);
-            if (cur === undefined || cur > ver) isNodeStale = true;
-          }
-        }
-        if (hasOutput && node.type === 'video' && typeof node.data.sourceKeyframeTakeId === 'string') {
-          const incoming = canvas.edges.filter(e => e.target === node.id);
-          const preferred =
-            incoming.find(e => e.targetHandle === 'first_frame') ??
-            incoming.find(e => {
-              const src = nodesById.get(e.source);
-              return src?.type === 'image' && e.targetHandle !== 'end_frame' && e.targetHandle !== 'last_frame';
-            });
-          const srcNode = preferred ? nodesById.get(preferred.source) : undefined;
-          const currentTake =
-            (srcNode?.data.globalAssetSnapshot as { keyframeTakeId?: string } | undefined)?.keyframeTakeId ??
-            srcNode?.data.outputAssets?.[0]?.id;
-          if (currentTake && currentTake !== node.data.sourceKeyframeTakeId) {
-            isNodeStale = true;
-          }
-        }
+        const isNodeStale = needsReview(index, canvas, node);
 
         if (isNodeStale) staleNodeKeys.add(`${canvas.id}:${node.id}`);
 
         const entry = {
+          outputId: node.data.outputAssets?.[0]?.id,
           canvasId: canvas.id,
           canvasName: canvas.name || meta.name || canvas.id,
           nodeId: node.id,
@@ -357,11 +292,11 @@ export function registerGlobalAssetsRoutes(app: Hono, deps: GlobalAssetsRouteDep
         aliases: Array.isArray(body.aliases)
           ? body.aliases.filter((a): a is string => typeof a === 'string')
           : undefined,
-        description: typeof body.description === 'string' ? body.description : '',
+        description: typeof body.description === 'string' ? body.description : undefined,
         anchorPrompt: typeof body.anchorPrompt === 'string' ? body.anchorPrompt : undefined,
       });
       const derived = await gaStore.getDerivedIndex();
-      await syncCanvasStaleFlags(projectId, gaStore);
+      await syncCanvasStaleFlags(deps.store, projectId, gaStore);
       return c.json({ ok: true, projectId, asset, derived });
     } catch (error) {
       return c.json({ error: error instanceof Error ? error.message : 'Failed to save asset' }, 400);
@@ -380,6 +315,7 @@ export function registerGlobalAssetsRoutes(app: Hono, deps: GlobalAssetsRouteDep
     }
 
     const deleted = await gaStore.deleteAsset(assetId);
+    await syncCanvasStaleFlags(deps.store, resolved.projectId, gaStore);
     const derived = await gaStore.getDerivedIndex();
     return c.json({ ok: true, deleted, derived });
   });
@@ -442,26 +378,41 @@ export function registerGlobalAssetsRoutes(app: Hono, deps: GlobalAssetsRouteDep
     const relFilename = sanitizeImageFilename(filename, mimeType, existing.id);
     const savedPath = await gaStore.saveFile(relFilename, buffer);
 
-    const nextRefImages = [
-      ...existing.refImages,
-      { path: savedPath, ...(label ? { label } : {}) },
-    ];
-
     const asset = await gaStore.upsertAsset({
-      id: existing.id,
-      tier: existing.tier,
-      subKind: existing.subKind,
-      roleLevel: existing.roleLevel,
-      name: existing.name,
-      aliases: existing.aliases,
-      description: existing.description,
-      anchorPrompt: existing.anchorPrompt,
-      refImages: nextRefImages,
-      source: existing.source,
+      id: existing.id, tier: existing.tier, name: existing.name,
+      selectImage: { path: savedPath, ...(label ? { label } : {}) },
     });
     const derived = await gaStore.getDerivedIndex();
 
+    await syncCanvasStaleFlags(deps.store, resolved.projectId, gaStore);
     return c.json({ ok: true, asset, savedPath, derived });
+  });
+
+  app.post('/projects/:id/global-assets/looks/:lookId/image', async c => {
+    const resolved = await resolveStore(c);
+    if (!resolved) return c.notFound();
+    const { gaStore, projectId } = resolved;
+    const look = await gaStore.getLookById(c.req.param('lookId'));
+    if (!look) return c.notFound();
+    const file = (await c.req.formData()).get('file');
+    if (!file || typeof file === 'string' || !file.size || !EXT_BY_IMAGE_MIME[file.type]) {
+      return c.json({ error: 'Choose a supported image.' }, 400);
+    }
+    const refImage = await gaStore.saveFile('looks/' + sanitizeImageFilename(file.name, file.type, look.id),
+      Buffer.from(await file.arrayBuffer()));
+    const updated = await gaStore.upsertLook({ id: look.id, baseId: look.baseId, key: look.key,
+      name: look.name, role: look.role, components: { base: look.baseId }, refImage });
+    await syncCanvasStaleFlags(deps.store, projectId, gaStore);
+    return c.json({ ok: true, look: updated });
+  });
+
+  app.post('/projects/:id/global-assets/keep', async c => {
+    const resolved = await resolveStore(c);
+    if (!resolved) return c.notFound();
+    const { canvasId, nodeId, outputId } = await c.req.json<{ canvasId: string; nodeId: string; outputId: string }>();
+    if (![canvasId, nodeId, outputId].every(isNonEmptyString)) return c.json({ error: 'Missing output ID.' }, 400);
+    await keepOutput(deps.store, resolved.gaStore, resolved.projectId, canvasId, nodeId, outputId);
+    return c.json({ ok: true });
   });
 
   // GET /api/projects/:id/global-assets/file?path=<relativePath>
@@ -560,7 +511,7 @@ export function registerGlobalAssetsRoutes(app: Hono, deps: GlobalAssetsRouteDep
         baseId: body.baseId,
         role: typeof body.role === 'string' ? body.role : '',
         name: body.name,
-        description: typeof body.description === 'string' ? body.description : '',
+        description: typeof body.description === 'string' ? body.description : undefined,
         key: body.key,
         components: {
           base: body.components.base,
@@ -572,7 +523,7 @@ export function registerGlobalAssetsRoutes(app: Hono, deps: GlobalAssetsRouteDep
         isDefault: typeof body.isDefault === 'boolean' ? body.isDefault : undefined,
       });
       const derived = await gaStore.getDerivedIndex();
-      await syncCanvasStaleFlags(projectId, gaStore);
+      await syncCanvasStaleFlags(deps.store, projectId, gaStore);
       return c.json({ ok: true, projectId, look, derived });
     } catch (error) {
       return c.json({ error: error instanceof Error ? error.message : 'Failed to save look' }, 400);
@@ -591,6 +542,7 @@ export function registerGlobalAssetsRoutes(app: Hono, deps: GlobalAssetsRouteDep
     }
 
     const deleted = await gaStore.deleteLook(lookId);
+    await syncCanvasStaleFlags(deps.store, resolved.projectId, gaStore);
     const derived = await gaStore.getDerivedIndex();
     return c.json({ ok: true, deleted, derived });
   });
@@ -604,11 +556,12 @@ export function registerGlobalAssetsRoutes(app: Hono, deps: GlobalAssetsRouteDep
 
     try {
       const look = await gaStore.acknowledgeLookStale(lookId);
+      await syncCanvasStaleFlags(deps.store, resolved.projectId, gaStore);
       const derived = await gaStore.getDerivedIndex();
       return c.json({ ok: true, projectId, look, derived });
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Failed to acknowledge look';
-      const status = /not found/i.test(message) ? 404 : 400;
+      const status = await gaStore.getLookById(lookId) ? 400 : 404;
       return c.json({ error: message }, status);
     }
   });
@@ -620,6 +573,7 @@ export function registerGlobalAssetsRoutes(app: Hono, deps: GlobalAssetsRouteDep
     const { projectId, gaStore } = resolved;
 
     const report = await gaStore.reconcileAndRebuildIndex();
+    await syncCanvasStaleFlags(deps.store, projectId, gaStore);
     return c.json({ ...report, ok: true, projectId });
   });
 }

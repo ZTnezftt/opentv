@@ -232,6 +232,22 @@ export async function reviewBeforeRun(
     const states = new Map(review.rows.map(row => [row.id, row.state]));
     const targets = doc.nodes.filter(n => states.has(n.id) && states.get(n.id) !== 'reuse');
     const notices = videoSettingChanges(targets.filter(n => states.get(n.id) === 'run'), specs, initial);
+    const copy = getTranslations(initial.locale).globalAssets;
+    const missing = new Map<string, Set<string>>();
+    for (const row of review.rows) {
+      const plan = row.globalInputs;
+      if (!plan) continue;
+      for (const image of plan.missing) {
+        const shots = missing.get(image) ?? new Set<string>();
+        shots.add(row.label + ' (' + row.id + ')');
+        missing.set(image, shots);
+      }
+      if (plan.images.length) notices.push(row.label + ' · ' + copy.images + ' — ' + plan.images.join(', '));
+      if (plan.text.length) notices.push(row.label + ' · ' + copy.text + ' — ' + plan.text.join(' · '));
+    }
+    for (const [image, shots] of missing) {
+      notices.unshift(image + ' — ' + copy.missing + ' (' + shots.size + ') ' + [...shots].join(', '));
+    }
     const warning = regenerationWarning(doc.id, targets);
     if (warning) notices.push(warning);
     store.getState().runReview?.finish();

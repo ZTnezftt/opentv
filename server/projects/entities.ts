@@ -11,6 +11,7 @@ import type {
 import { MissingProviderCredentialsError } from '../providers/errors.ts';
 import { LinkError } from '../providers/link.ts';
 import { emitEvent } from '../events.ts';
+import { missingIndexMessage, missingLibrary } from '../global-assets/mode.ts';
 import { GlobalAssetStore } from '../global-assets/store.ts';
 import type { ProviderGatewayLike } from '../workflows/executor.ts';
 import { CanvasRevisionConflictError, type ProjectStore, readJsonFile, writeJsonAtomic } from './store.ts';
@@ -151,6 +152,8 @@ function normalizeEntities(raw: unknown): StoryEntity[] {
       visualPrompt: String(
         rec.visualPrompt || rec.visual_prompt || rec.description || name,
       ),
+      ...(kind === 'character' && typeof rec.identityPrompt === 'string' ? { identityPrompt: rec.identityPrompt.trim() } : {}),
+      ...(kind === 'character' && typeof rec.initialOutfit === 'string' ? { initialOutfit: rec.initialOutfit.trim() } : {}),
       ...(voiceId ? { voiceId } : {}),
     });
   }
@@ -165,6 +168,8 @@ export async function extractProjectEntities(
   opts: ExtractEntitiesOptions = {},
 ): Promise<ExtractEntitiesResult> {
   const project = await store.getProject(projectId);
+  const globalMode = project.assetSystemVersion === 2;
+  if (globalMode && opts.createMaterialPresets !== false && await missingLibrary(project)) throw new Error(missingIndexMessage);
   const hasLibrary = !!store.userDataRoot;
   if (opts.createMaterialPresets && !hasLibrary) throw new Error('Material library not found');
   const targetCanvasId = opts.canvasId ?? project.activeCanvasId;
@@ -228,12 +233,19 @@ export async function extractProjectEntities(
       signal: opts.signal,
       model,
       conversationKey: opts.conversationKey,
-      prompt: `请从以下剧本/创意文本中提取所有核心角色（character）、关键场景（scene）与重要道具（prop），并为每个角色生成用于保持跨镜头一致性的英文视觉提示词（visualPrompt）及分配音色（voiceId 仅从 Zephyr, Puck, Kore, Fenrir 中选择且不同角色尽量错开）：
+      prompt: globalMode ? [
+        'Extract characters, scenes and props from the story. Return only JSON.',
+        'For characters put stable facial features and proportions in identityPrompt. Exclude wardrobe, makeup, pose and temporary states.',
+        'Put the first outfit in initialOutfit, separately from identity. Use visualPrompt for scenes and props.',
+        'Use a voiceId from Zephyr, Puck, Kore, Fenrir for each character.',
+        '{"entities":[{"kind":"character","name":"Lin","description":"detective","identityPrompt":"tall, scar above right eyebrow","initialOutfit":"dark trench coat","voiceId":"Fenrir"}]}',
+        sourceText,
+      ].join('\n') : `请从以下剧本/创意文本中提取所有核心角色（character）、关键场景（scene）与重要道具（prop），并为每个角色生成用于保持跨镜头一致性的英文视觉提示词（visualPrompt）及分配音色（voiceId 仅从 Zephyr, Puck, Kore, Fenrir 中选择且不同角色尽量错开）：
 
 ${sourceText}
 
 严格返回 JSON：{"entities":[{"name":"林夜","kind":"character","description":"黑风衣侦探，右眉骨微疤","visualPrompt":"East Asian male detective late 20s, dark trench coat, subtle scar above right eyebrow, damp black hair","voiceId":"Fenrir"}]}`,
-      systemPrompt:
+      systemPrompt: globalMode ? `You are the ${BRAND.displayName} production designer. Separate identity from costume.` :
         `你是 ${BRAND.displayName} 影视制片美术总监。只输出合法 JSON 对象，确保 character 的 visualPrompt 精准、可直接用于角色三视图和分镜生成。`,
       responseFormatJson: true,
     });
@@ -256,6 +268,7 @@ ${sourceText}
   // Merge with existing entities by name (preserving existing refAssetPath / refNodeId if present)
   const merged = [...(project.entities ?? [])];
   for (const ent of extracted) {
+    if (globalMode && ent.kind === 'character' && ent.identityPrompt) ent.visualPrompt = ent.identityPrompt;
     const idx = merged.findIndex(
       (e) => e.name.toLowerCase() === ent.name.toLowerCase() && e.kind === ent.kind,
     );
@@ -302,7 +315,9 @@ ${sourceText}
           ...(charImgBinding?.providerId ? { providerId: charImgBinding.providerId } : {}),
           aspectRatio: '16:9',
           ...(charImgBinding?.reconciledParams ?? {}),
-          prompt: `Character turnaround reference sheet (front view, side profile, back view) on clean neutral studio background, ${char.visualPrompt}, ultra detailed, consistent design`,
+          prompt: globalMode
+            ? [char.identityPrompt || char.name, 'Neutral standing character turnaround, front, side and back views, plain background, neutral expression, no accessories. For known adults only: men wear solid shorts, women wear a solid bandeau and shorts. Otherwise use simple age-appropriate everyday clothes.'].join('. ')
+            : `Character turnaround reference sheet (front view, side profile, back view) on clean neutral studio background, ${char.visualPrompt}, ultra detailed, consistent design`,
         },
       };
       char.refNodeId = nodeId;
@@ -324,10 +339,37 @@ ${sourceText}
     }
   }
 
-  if (opts.createMaterialPresets !== false) {
+  if (!globalMode && hasLibrary && opts.createMaterialPresets !== false) {
+    const existingMaterials = await store.listMaterials('character');
+    for (const ent of merged.filter((e) => e.kind === 'character')) {
+      const exists = existingMaterials.some(
+        (m) => m.name.toLowerCase() === ent.name.toLowerCase(),
+      );
+      if (!exists) {
+        opts.signal?.throwIfAborted();
+        await store.createUserMaterial({
+          category: 'character',
+          name: ent.name,
+          nameEn: ent.name,
+          description: ent.description,
+          promptSnippet: ent.visualPrompt,
+          tags: ['角色提取', ent.voiceId ?? 'Zephyr'],
+          aspectHint: project.aspectRatio,
+          characterSheet: {
+            appearance: ent.description,
+            wardrobe: ent.visualPrompt,
+            voiceStyle: ent.voiceId,
+          },
+        });
+      }
+    }
+  }
+
+  if (globalMode && opts.createMaterialPresets !== false) {
     const globalStore = new GlobalAssetStore(project.rootDir);
     const existingAssets = await globalStore.listAssets();
     for (const ent of merged) {
+      const anchor = ent.kind === 'character' ? ent.identityPrompt || ent.name : ent.visualPrompt;
       const existing = existingAssets.find(
         (a) =>
           a.id === ent.id ||
@@ -341,12 +383,11 @@ ${sourceText}
           ...(ent.kind === 'character' ? { roleLevel: 'lead' as const } : {}),
           name: ent.name,
           description: ent.description,
-          // Seed editable anchorPrompt from extracted visualPrompt (no image yet -> [待补图]).
-          anchorPrompt: ent.visualPrompt,
+          anchorPrompt: anchor,
           refImages: [],
           source: 'user',
         });
-      } else if (!existing.anchorPrompt && ent.visualPrompt) {
+      } else if (!existing.anchorPrompt && (ent.kind !== 'character' || ent.identityPrompt)) {
         // Fill anchorPrompt only if user hasn't set one; preserve existing refImages.
         opts.signal?.throwIfAborted();
         await globalStore.upsertAsset({
@@ -354,8 +395,19 @@ ${sourceText}
           tier: existing.tier,
           name: existing.name,
           description: existing.description || ent.description,
-          anchorPrompt: ent.visualPrompt,
+          anchorPrompt: anchor,
         });
+      }
+      if (ent.kind === 'character' && ent.initialOutfit) {
+        const baseId = existing?.id ?? ent.id;
+        const digest = createHash('sha256').update(JSON.stringify([baseId, ent.initialOutfit])).digest('hex');
+        const id = `initial-${digest}`;
+        if (!await globalStore.getLookById(id)) {
+          await globalStore.upsertLook({
+            id, baseId, role: ent.name, name: ent.initialOutfit, description: ent.initialOutfit,
+            key: `${ent.name}|${ent.initialOutfit}`, components: { base: baseId }, scope: 'global', status: 'draft',
+          });
+        }
       }
     }
   }

@@ -965,6 +965,8 @@ export async function generateAtlasImage(opts: {
   // Map aspectRatio / resolution / references cleanly to model-specific fields.
   const ratio = opts.aspectRatio && opts.aspectRatio !== 'auto' ? opts.aspectRatio : (payload.aspect_ratio as string | undefined);
   const upscaler = atlasUpscaler(curated);
+  if (refs.length && (upscaler || (schema && !schema.reference_images && !schema.images)) &&
+      (refs.length > 1 || (!upscaler && !schema?.image))) throw new Error('Atlas model cannot accept all image references.');
   if (upscaler) {
     const outscale = opts.outscale ?? payload.outscale ?? 2;
     if (!validUpscaleSpec(withUpscaleSchema(upscaler, schema), opts.resolution ?? payload.resolution, outscale)) {
@@ -972,9 +974,7 @@ export async function generateAtlasImage(opts: {
     }
     payload = { model, image: refs[0] ?? payload.image, outscale, output_format: payload.output_format };
   } else if (schema) {
-    if (!schema.prompt) {
-      delete payload.prompt;
-    }
+    if (!schema.prompt) delete payload.prompt;
     if (schema.size && !schema.aspect_ratio && ratio) {
       payload.size = mapAspectRatioToGptSize(ratio);
       delete payload.aspect_ratio;
