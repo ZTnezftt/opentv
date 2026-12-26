@@ -7,26 +7,17 @@ description: Usage playbook for OpenTV's standalone, headless project-scoped sha
 
 Use this playbook when managing recurring **characters (素体)**, **props (道具)**, **scenes (场景)**, and **derived looks / scene states (派生造型与场景状态)** across canvases/episodes **inside a project** via the standalone headless library (`<projectRoot>/global-assets/`). Different projects are completely isolated from each other, and the library travels with the project folder.
 
-## 1. Opt-In & Default Fallback Rule
+## 1. Project scope
 
-The library is **strictly opt-in and project-scoped**, and never alters OpenTV's default behavior:
+Read the current project's records with `opentv_list_looks` and its `projectId`. Use `opentv_prefilter_global_assets` for candidate retrieval in an existing library. Prefiltering can build a derived index. Never seed a real project with the sample catalog. Keep legacy projects on their existing workflow unless the user asks to use the library.
 
-- **Manual mode (no Agent)**: do **not** assume the library exists or auto-initialize it with sample data. Users who want cross-episode reuse inside a project explicitly create/manage `<projectRoot>/global-assets/`; otherwise OpenTV runs its default `StoryEntity` workflow unchanged.
-- **Agent mode**: first check the project's library read-only (`opentv_list_looks` / `opentv_prefilter_global_assets` with `projectId`). Reading an uninitialized library returns empty results with zero side effects (no folders created on disk).
-- **Never auto-seed demo data** (`seed` is for testing and evaluation only).
+## 2. Text first, optional images
 
-## 2. When to Write (Two-Stage Sync)
-
-The Agent uses a **two-stage write** so canonical IDs exist early during novel-to-video automation and images are backfilled as soon as they are ready:
-
-| Situation | Write to Project Library? | Recommended State / Scope |
-| --- | --- | --- |
-| **Stage 1 — Recurring characters, key props, or scenes confirmed from novel/script** (no image yet) | **Yes (sync metadata immediately)** | `opentv_upsert_global_asset` with `refImages: []`; shows as **`[待补图]`** in compact view so downstream steps share stable IDs |
-| **Stage 2 — Base body / turnaround / prop / scene reference image generated & confirmed** | **Yes (backfill image)** | Call `opentv_upsert_global_asset` with the **same `id`** plus `sourcePath` + `fileTarget` (on CLI: run `save-file` first, then pass `refImages: [{ path, label }]`); flips to **`[有图]`** and bumps `version` |
-| **Derived look or scene state** (`base + outfit + makeup` / `scene + state`) generated after a cache miss | **Yes (incremental)** | `scope: global`, `status: draft` (confirm before treating as canonical) |
-| Default everyday look for a character | **Yes** | Set `isDefault: true` (at most one default per `baseId + scope`) |
-| Unpicked take / failed generation / draft exploration | **No** | Do not attach to `[待补图]` assets or overwrite confirmed images until a satisfactory take is chosen |
-| One-off background extra or single-episode temporary damage (e.g. drenched/muddy) | **No** (or `scope: episode`) | Keep inside the canvas or isolate in `scope: episode` so it does not pollute matching |
+- Register recurring characters, props and scenes with `opentv_upsert_global_asset`. Use `opentv_upsert_global_look` for reusable outfits and states. Initially save text and IDs only. A record marked `[待补图]` is usable as text.
+- Only upload or generate asset images at the user's explicit request. Permission to generate a shot does not authorize extra asset generation. Attach only the user's selected result.
+- When attaching an image, use the existing ID, a unique file target and the latest metadata. Preserve the description, look components, status and scope explicitly because the current update handlers may default omitted values.
+- Keep momentary actions and visual changes in the shot prompt. Save reusable states as project-wide text records. Explicitly select the state for each relevant shot, including flashbacks.
+- Check the intended record before reusing a key. Use distinct keys for distinct designs, even when their display names match. Preserve existing IDs and legacy scopes.
 
 ## 3. Recommended Zero-LLM / Agent-Driven Workflow
 
@@ -90,11 +81,8 @@ Example scene-state derived look (stored in the same `looks` table with the scen
 
 Decision rules (decided by the Agent/LLM, not hardcoded in code):
 - **Default = clean/normal (no redundant suffix)**: if an outfit, prop, or scene has no special state described, treat it as intact/clean by default — omit `|正常` / `|完好` suffixes (e.g. `苏晚|婚纱`, not `苏晚|婚纱|正常`; `婚礼礼堂`, not `婚礼礼堂|完好`). Only mark **special states** (e.g. `沾酒污`, `破损`, `撕碎`, `染血`, `被破坏`).
-- **Check recurrence yourself before writing L1**: when encountering a prop, outfit, or scene state (e.g. `匕首`), search / `grep` the remaining script and shots to judge how many times it reappears and what states it actually needs:
-  - One-off expressions, poses, camera angles, momentary actions, or short-lived micro-flaws → keep in shot prompt text (do not pollute L1).
-  - Single-episode persistent special state across multiple hard-cut shots → `scope: episode` (`status: draft`).
-  - Cross-episode recurring looks or signature states → `scope: global`.
-- **Two-stage generation (ensure L1 before assembling L2)**: when a shot needs a reusable L1 look/state that is missing or `[待补图]`, first generate that L1 image from **`L0 base image + live anchorPrompt + delta prompt`** and save it back to L1 (`draft`), then assemble the L2 keyframe with the newly generated image.
+- A missing combination calls for a text proposal. Never generate a reference image just because a match is missing.
+- For a reusable state, choose the relevant approved image and add the state's visual details to the shot prompt. For example, reuse the clean dress image and describe mud on the left cheek. Omit the mud when the character washes.
 - **3 pure categories**: `character` (outfits live directly as derived looks under each character), `prop` (objects, plus only the rare shared uniform or plot-critical clothing), and `scene` (with derived state variants like `警局大厅|被破坏`). No separate `outfit` subcategory or heavy tag system is required.
 - **Disambiguate similar looks via `name` + `description`**: give each look a concrete short title (e.g. `丝绸睡衣` vs `旧棉睡衣`) and a concise scene-usage description for the Agent.
 - If the shot does **not** specify outfit or makeup for a recurring character, match that character's `isDefault` look.
@@ -108,13 +96,15 @@ Decision rules (decided by the Agent/LLM, not hardcoded in code):
 - **Single source of truth for prompts**: derived looks never duplicate their parent asset's `anchorPrompt`. `assemble` always reads live `anchorPrompt` from the parent asset, so editing a base asset once automatically propagates everywhere.
 - The library separates source-of-truth metadata (`index.json`) from derived indexes (`derived-index.json`, containing reverse references, alias lookup, `staleLookIds`, `missingFiles`, and `untrackedFiles`).
 - **Generated-only stale rule**: only **already-generated** looks (`refImage` present) are flagged in `staleLookIds` when a parent asset updates. Ungenerated (`[待补图]`) looks are **never** marked stale — they simply use the latest parent `anchorPrompt` / `refImages` when generated.
-- To resolve a stale generated look, either regenerate & update its image via `upsert-look`, or explicitly keep the existing image via `opentv_acknowledge_look_stale` / CLI `acknowledge`.
+- To resolve a stale generated look, ask the user whether to regenerate and update its image via `upsert-look` or explicitly keep the existing image via `opentv_acknowledge_look_stale` / CLI `acknowledge`.
 - Run `opentv_reconcile_global_assets` (or CLI `reconcile`) to scan `files/` for `missingFiles` / `untrackedFiles` after manual file drops/removals or periodically on startup **only if** `<projectRoot>/global-assets/` already exists:
   ```bash
   node --experimental-strip-types scripts/global-assets-cli.ts reconcile --project-dir <projectRoot>
   ```
 - **Never silently delete** missing or untracked entries; only flag them (`missingFiles`, `untrackedFiles`, `staleLookIds`) for review.
 
-## 5. Current Scope Note
+## 5. Check the actual execution inputs
 
-This standalone module (`server/global-assets/`) is currently **decoupled** from `executor.ts`, `run-review.ts`, and the Canvas UI. Until Phase 3 wires it into `image` node execution, treat it as a headless library and validation layer.
+The image executor reads `data.globalAssetSlots` on image nodes. A read-only assembly plan alone does not bind a shot. On this branch, `ensure` or a `lookId` with no reference image can trigger an extra image generation. Avoid those bindings for text-only states. Bind an available reference with `assetId` or an already illustrated `lookId` and include the remaining details in the node's `prompt`. With no images, put all relevant descriptions in the prompt.
+
+If an expected file has disappeared, tell the user which shots are affected and wait for confirmation before substituting text. Keep the original binding available for recovery.

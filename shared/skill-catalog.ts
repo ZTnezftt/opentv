@@ -346,8 +346,8 @@ export function isSkillCatalogTime(value: unknown): value is string {
 // A client with a slow clock must still be able to read its own bundle offline.
 export const SKILL_CATALOG_CLOCK_SKEW_MS = 5 * 60_000;
 
-// The first-party adaptation playbook ships with agents and backs a static MCP resource outside the marketplace.
-export const BUNDLED_ONLY_SKILLS: readonly string[] = ['opentv-drama-adaptation'];
+// These first-party playbooks ship with agents and back static MCP resources outside the marketplace.
+export const BUNDLED_ONLY_SKILLS: readonly string[] = ['opentv-drama-adaptation', 'opentv-global-assets'];
 
 export function bundledSkillIds(catalog: SkillCatalogManifest) {
   const ids = new Set(BUNDLED_ONLY_SKILLS);

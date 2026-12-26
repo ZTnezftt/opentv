@@ -15,7 +15,8 @@ import type { SkillCatalogManifest } from '../shared/skill-catalog.ts';
 const catalog: SkillCatalogManifest = JSON.parse(await readFile(path.join(DEFAULT_SKILLS_DIR, 'catalog.json'), 'utf8'));
 const official = catalog.skills.filter(s => s.author?.official === true);
 const ids = official.map(s => s.id).sort();
-const bundled = [...ids, 'opentv-drama-adaptation'].sort();
+const playbooks = ['opentv-drama-adaptation', 'opentv-global-assets'];
+const bundled = [...ids, ...playbooks].sort();
 
 async function fixture(t: TestContext) {
   const root = await mkdtemp(path.join(tmpdir(), 'skill-distribution-'));
@@ -23,19 +24,19 @@ async function fixture(t: TestContext) {
   return { root, home: path.join(root, '.opentv'), env: { HOME: root, USERPROFILE: root, CLAUDE_CONFIG_DIR: path.join(root, '.claude') } };
 }
 
-test('MCP installs the 17 official catalog skills plus the first-party adaptation skill', async t => {
+test('MCP installs official catalog skills plus both first-party playbooks', async t => {
   const options = await fixture(t);
-  assert.equal(bundled.length, 18);
+  assert.equal(bundled.length, 19);
   assert.ok(!bundled.includes('romance-reaction-pacing'));
   const result = await installBundledSkillsToDirectory({ ...options, host: 'codex' });
   assert.deepEqual((await readdir(result.skillsDirectory)).sort(), bundled);
   assert.deepEqual(result.installedSkills, bundled);
 });
 
-test('adaptation stays available through Codex and Cursor without expanding the Claude plugin', async () => {
+test('both bundled playbooks stay available through Codex and Cursor without expanding the Claude plugin', async () => {
   for (const host of ['codex', 'cursor', 'claude']) {
     const plugin = JSON.parse(await readFile(path.join('.' + host + '-plugin', 'plugin.json'), 'utf8'));
-    assert.equal(plugin.skills.includes('./skills/opentv-drama-adaptation'), host !== 'claude');
+    for (const id of playbooks) assert.equal(plugin.skills.includes('./skills/' + id), host !== 'claude');
     assert.ok(!plugin.skills.includes('./skills/romance-reaction-pacing'));
   }
 });
@@ -64,6 +65,7 @@ test('repository, hosted and cached catalogs merge local community previews with
   const { home, env } = await fixture(t);
   const hosted = structuredClone(catalog);
   hosted.skills.push({ ...official[0]!, id: 'opentv-drama-adaptation', resourceSlug: 'drama-adaptation', slashCommand: '/adapt' });
+  hosted.skills.push({ ...official[0]!, id: 'opentv-global-assets', resourceSlug: 'global-assets', slashCommand: '/assets' });
   hosted.skills.find(s => s.author?.official === false)!.author!.name = 'Untrusted';
   const options = { homeDir: home, env, fetcher: async () => Response.json(hosted) };
   for (const mode of ['repository', 'hosted', 'cached'] as const) {
@@ -97,6 +99,8 @@ test('packaging rejects an unexpected skill directory even when the auto-install
   const manifest = await stageSkills(root);
   assert.deepEqual(await listBundledSkills(root), bundled);
   assert.deepEqual(manifest.skills.map(s => s.id).sort(), ids);
+  const manual = path.join('skills', 'opentv-global-assets', 'SKILL.md');
+  assert.equal(await readFile(path.join(root, manual), 'utf8'), await readFile(manual, 'utf8'));
   const files = (await readdir(root, { recursive: true, withFileTypes: true }))
     .filter(entry => entry.isFile())
     .map(entry => 'dist/' + path.relative(root, path.join(entry.parentPath, entry.name)).split(path.sep).join('/'));

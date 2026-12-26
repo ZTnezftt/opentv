@@ -28,7 +28,7 @@ Use this playbook when producing stylized anime, guofeng cyber, or webtoon motio
 ## 2. Motion Comic Visual & Consistency Rules
 
 1. **Extract Entities & Lock Art Direction Up Front**:
-   - *Optional (opt-in)*: For recurring characters, outfits, props, or scenes across episodes, read `opentv://skills/global-assets` (`opentv_list_looks` / `opentv_prefilter_global_assets` with `projectId`). **Two-stage sync**: once recurring characters/outfits/scenes are confirmed from the novel, sync their metadata immediately (`opentv_upsert_global_asset`, starts as `[待补图]`); once a reference image is generated and chosen, call it again with the same `id` to backfill the image (`[有图]`). Otherwise follow the default `StoryEntity` workflow below.
+   - For projects using the shared library, read `opentv://skills/global-assets` and check `opentv_list_looks` with the current `projectId`. Register text first. Only create or attach a reference image when the user explicitly requests it. Keep text-only states in the shot prompt to avoid automatic image generation by the current executor. Preserve the existing `StoryEntity` workflow on legacy projects.
    - Call `opentv_extract_entities` on the novel chapter to capture `character`, `scene`, and `prop` entities with voice assignments.
    - Combine one Style preset (`style-guofeng-cyber-comic` or `style-korean-webtoon`) and one Palette preset (`palette-ink-crimson-gold` or `palette-violet-magenta`) inside `canvas.consistencyLock` (`locked: true`) across ALL panels.
 2. **Character Reference Sheets & Multi-Ref Editing**:

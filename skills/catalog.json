@@ -1,8 +1,8 @@
 {
   "schemaVersion": 1,
   "namespace": "opentv-skills",
-  "catalogVersion": "b8cc563703079144",
-  "generatedAt": "2026-12-23T10:30:45.792Z",
+  "catalogVersion": "04f517b169ff4acf",
+  "generatedAt": "2026-12-26T05:00:22.318Z",
   "hostedBaseUrl": "https://releases.open-design.ai/open-tv/skills",
   "categories": [
     {
@@ -138,10 +138,10 @@
       "files": [
         {
           "path": "SKILL.md",
-          "bytes": 11890,
-          "sha256": "4ddc2b42e014946353bec53348313c96a0ac388de6652bac5859c4a5113a651a",
+          "bytes": 12297,
+          "sha256": "4ec5fba948e218224b9568f44dd1c8ae631ca049e870d6e8fb4171dee49afb51",
           "mediaType": "text/markdown; charset=utf-8",
-          "objectKey": "objects/4ddc2b42e014946353bec53348313c96a0ac388de6652bac5859c4a5113a651a"
+          "objectKey": "objects/4ec5fba948e218224b9568f44dd1c8ae631ca049e870d6e8fb4171dee49afb51"
         },
         {
           "path": "assets/cover.webp",
@@ -326,10 +326,10 @@
       "files": [
         {
           "path": "SKILL.md",
-          "bytes": 7290,
-          "sha256": "a5eb960c214628818a659ce6e7dff14e3e023a526bfb0674201ee6f8a749d630",
+          "bytes": 7697,
+          "sha256": "fe0f7078f346668266d479ea4b426cf9e6d5358d02988f960773ee3aa070c969",
           "mediaType": "text/markdown; charset=utf-8",
-          "objectKey": "objects/a5eb960c214628818a659ce6e7dff14e3e023a526bfb0674201ee6f8a749d630"
+          "objectKey": "objects/fe0f7078f346668266d479ea4b426cf9e6d5358d02988f960773ee3aa070c969"
         },
         {
           "path": "assets/cover.webp",
@@ -419,10 +419,10 @@
       "files": [
         {
           "path": "SKILL.md",
-          "bytes": 5362,
-          "sha256": "c73e7252bc0789e5f8bb34eb2eb2a207b9bd5f01a458c235459849c6bebe9da4",
+          "bytes": 5769,
+          "sha256": "da15958cc6d2717d637472e83c1c8fee96038a1cc204517420c52e15b05863ec",
           "mediaType": "text/markdown; charset=utf-8",
-          "objectKey": "objects/c73e7252bc0789e5f8bb34eb2eb2a207b9bd5f01a458c235459849c6bebe9da4"
+          "objectKey": "objects/da15958cc6d2717d637472e83c1c8fee96038a1cc204517420c52e15b05863ec"
         },
         {
           "path": "assets/cover.webp",
