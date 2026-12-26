@@ -165,3 +165,24 @@ L3 分镜视频（executor.ts video 节点）
 - `npm run typecheck:web && npm run build`：**通过**。
 - **端到端实测（《碎玉诏：假千金的绝杀局》，`proj-5c371b40`）**：完整跑通惰性空库、两阶段补图保提示词、并发 `ensureLook` 去重（2 镜并发缺 2 状态仅生图 2 次）、仅已生图 `stale` + HTTP `/acknowledge` 非雪崩、实时 HTTP `/usage`、项目 zip 导出导入恢复（耗时 `582ms`）。
 - **已知边界**：尚未接入真实生图/视频 API Key 做成图效果验证；多参考图下的最终锁脸/锁状态表现取决于所选模型本身能力。
+
+### 造型匹配评估
+
+默认运行 `node scripts/eval-global-looks.ts --dry-run`。它对 15 段镜头文字执行本地别名检索，列出候选人物、场景、道具及人物名下的造型。一个角色可以返回多套候选，检索结果不能说明模型选中了哪一套。此模式不调用模型，不报告准确率。
+
+已有 Agent 的独立回答时，使用 `node scripts/eval-global-looks.ts --predictions answers.json` 离线评分。输入是以案例 ID 为键的 JSON 对象。以下片段仅展示一条回答的格式，实际文件需要覆盖 [全部案例](../scripts/fixtures/global-look-cases.ts)。收集回答时只给 Agent 资产库摘要和镜头原文，保留预期答案用于事后评分。
+
+```json
+{
+  "exact-1": {
+    "matchedLookIds": ["look-zs-default"],
+    "sceneId": "scene-police-lobby",
+    "needCreate": false,
+    "proposedNewLooks": []
+  }
+}
+```
+
+评分检查已有造型 ID、场景、是否提出新组合、提议对应的人物和资产引用有效性。未指定场景时使用 `null`。新造型提议须包含 `role`、`key` 和 `components.base`，只登记文字意图。分数不衡量造型文案的美术质量。缺失或多出的案例、格式不合法的回答都会报错。
+
+`--store-dir` 接收项目根目录，脚本把索引复制到临时目录再检索，避免回写项目。评分时需要与样例标注相匹配的资产 ID。只有显式指定 `--live` 才会向模型服务发送资产摘要和镜头文字，三个模式互斥。
