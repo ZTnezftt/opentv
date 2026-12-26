@@ -1,8 +1,8 @@
 {
   "schemaVersion": 1,
   "namespace": "opentv-skills",
-  "catalogVersion": "df810be0947d7e89",
-  "generatedAt": "2026-12-26T11:12:49.103Z",
+  "catalogVersion": "dfcb92e3720cf058",
+  "generatedAt": "2026-12-26T16:01:54.801Z",
   "hostedBaseUrl": "https://releases.open-design.ai/open-tv/skills",
   "categories": [
     {
@@ -138,10 +138,10 @@
       "files": [
         {
           "path": "SKILL.md",
-          "bytes": 12272,
-          "sha256": "97d3d179a6f8d3544d0dd14917d50350651a37089da273c30270213f51dfced5",
+          "bytes": 12210,
+          "sha256": "5bb96327e9e10e689350c5119bbc7a5804900896cd66d7638bdb53982eb5f2b5",
           "mediaType": "text/markdown; charset=utf-8",
-          "objectKey": "objects/97d3d179a6f8d3544d0dd14917d50350651a37089da273c30270213f51dfced5"
+          "objectKey": "objects/5bb96327e9e10e689350c5119bbc7a5804900896cd66d7638bdb53982eb5f2b5"
         },
         {
           "path": "assets/cover.webp",
@@ -326,10 +326,10 @@
       "files": [
         {
           "path": "SKILL.md",
-          "bytes": 7672,
-          "sha256": "777f15ce3cd90746ce1b94bc765de25a60c0d9ea0d21992f1b53a2d3ab59e117",
+          "bytes": 7367,
+          "sha256": "2ef5638c82e63d42783f2f451159ed93d68ffd64ce0f9d4917882699f652785b",
           "mediaType": "text/markdown; charset=utf-8",
-          "objectKey": "objects/777f15ce3cd90746ce1b94bc765de25a60c0d9ea0d21992f1b53a2d3ab59e117"
+          "objectKey": "objects/2ef5638c82e63d42783f2f451159ed93d68ffd64ce0f9d4917882699f652785b"
         },
         {
           "path": "assets/cover.webp",

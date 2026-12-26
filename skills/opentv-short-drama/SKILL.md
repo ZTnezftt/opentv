@@ -38,10 +38,9 @@ Check the selected video model's portrait restrictions before choosing how to ge
 
 1. **3-Second Viral Hook (`rhythm-hook-3s`)**: Shot 1 must open with immediate visual/emotional stakes and a sharp opening line.
 2. **Vertical 9:16 Safe Zone (`comp-vertical-rule-thirds`)**: Frame characters in the upper two-thirds; leave the bottom 20–25% uncluttered for SRT dialogue subtitles.
-3. **Entity Extraction + Consistency Lock**:
-   - For projects using the shared library, read `opentv://skills/global-assets` and check `opentv_list_looks` with the current `projectId`. Register text first. Only create or attach a reference image when the user explicitly requests it. Bind reusable text looks by ID and put temporary changes in the shot prompt. Preserve the existing `StoryEntity` workflow on legacy projects.
-   - Run `opentv_extract_entities` on the premise/script first (`createCharacterNodes: true`) to generate `StoryEntity` records with fixed `voiceId`s and turnaround reference images.
-   - Enable `consistencyLock` (`locked: true`) on the canvas so every shot keyframe and Ref2V clip automatically inherits character descriptions and reference images.
+3. **Character consistency**. Check `assetSystemVersion` through `opentv_list_looks` using the current `projectId`.
+   - Version 1 retains the legacy `StoryEntity` and `consistencyLock` workflow.
+   - Version 2 uses `opentv://skills/global-assets`. Extract text first. Bind each visible character or look by ID on the shot image. Only make or attach asset images at the user's explicit request. Use the canvas lock for style and palette only.
 4. **A/B Branching & Take History**:
    - Only when the user requests and budgets a comparison, compare `minimax/h3-developer` vs `alibaba/happywan` on pivotal shots using A/B sibling `video` nodes wired to the same keyframe `image`.
    - Iterate prompts freely: every re-run saves a new entry in `takeHistory` (`v1 / v2`) so you can roll back anytime.
@@ -52,8 +51,8 @@ Check the selected video model's portrait restrictions before choosing how to ge
 ## 3. Canvas Graph Blueprint (4-Shot Short Drama)
 
 1. `premise` (`text`) + `director` (`director`) — Or instantiate the built-in `9:16 都市悬疑短剧模板` via `opentv_instantiate_template`.
-2. `char-lead` (`image`) — Character turnaround sheet (`role: 'character'`), locked via `consistencyLock`.
-3. `shot-1-img` .. `shot-N-img` (`image`) — Keyframe for each shot, wired from `char-lead` + `director`.
+2. Register recurring characters in the project library. For legacy projects, use the existing cast lock.
+3. `shot-1-img` .. `shot-N-img` (`image`) — Keyframe for each shot, wired from `director` with per-shot `globalAssetSlots` in version 2.
 4. `shot-1-vid` .. `shot-N-vid` (`video`) — Wired from `shot-k-img`, optionally chained into `lipsync` (`veed/lipsync`), `extend` (`alibaba/happywan/video-extend`), or `upscale` (`atlascloud/video-upscaler`).
 5. `vo-1` .. `vo-N` (`audio`, `audioTrackKind: 'voiceover'`, per-character `voiceId`) + `bgm-main` (`audio`, `audioTrackKind: 'bgm'`) + `sfx-*` (`audio`, `audioTrackKind: 'sfx'`).
 6. `final-editor` (`editor`) — Wired from all final `video` clips and `audio` stems, outputting `720x1280` or `1080x1920` `final.mp4` + `.srt`.

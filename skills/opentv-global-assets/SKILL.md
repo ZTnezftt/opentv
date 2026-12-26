@@ -9,7 +9,7 @@ Use this playbook when managing recurring **characters (素体)**, **props (道�
 
 ## 1. Project scope
 
-Read the current project's records with `opentv_list_looks` and its `projectId`. Use `opentv_prefilter_global_assets` for candidate retrieval in an existing library. Prefiltering can build a derived index. Never seed a real project with the sample catalog. Keep legacy projects on their existing workflow unless the user asks to use the library.
+Read the current project's records with `opentv_list_looks` and its `projectId`. Use `opentv_prefilter_global_assets` for candidate retrieval in an existing library. Prefiltering can build a derived index. Never seed a real project with the sample catalog. Check the returned `assetSystemVersion`. Keep version 1 projects on the legacy workflow. In version 2 use only project library IDs for automatic cast selection. Native Director selects them in its usual shot breakdown. Agent-built shots must bind them explicitly. A canvas lock can supply style and palette only. Manually wired images and user-written text remain effective, so check them for unintended outfit conflicts.
 
 ## 2. Text first, optional images
 

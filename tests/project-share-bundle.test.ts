@@ -697,6 +697,10 @@ test('native image creation reports project framing and locked character edits',
     id: 'actor', name: 'Actor', kind: 'character', description: '', visualPrompt: '', refAssetPath: ref.relativePath,
   }] });
   await store.updateCanvas(project.id, canvas.id, { consistencyLock: { locked: true, characterIds: ['actor'] } });
+  const global = await reason('create_canvas_node', { ...node, resolution: '2K' });
+  assert.equal(global, '');
+  const metadata = await store.getProject(project.id);
+  await writeFile(path.join(project.rootDir, 'project.json'), JSON.stringify({ ...metadata, assetSystemVersion: 1 }));
   const locked = await reason('create_canvas_node', { ...node, resolution: '2K' });
   assert.match(single, /16:9 1K/);
   assert.match(batch, /16:9 1K/);

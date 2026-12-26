@@ -1,4 +1,9 @@
 export const globalAssets = {
+    castHint: 'Select a character or look for this shot. Select again to remove.',
+    castEmpty: 'Add characters in the project library first.',
+    castFrame: 'Edit characters on the first frame',
+    castNoFrame: 'Choose characters on an image node and connect it as the first frame.',
+    castLoading: 'Loading characters…', castBase: 'Identity', castUnresolved: 'Remove missing reference',
     loadFailed: "Cannot load project library",
     checked: "Asset check complete",
     checkFailed: "Asset check failed",

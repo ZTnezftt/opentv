@@ -1,3 +1,5 @@
+import { parseShotsFromLlm } from './director-shots.ts';
+import { directorCatalog, directorImageInputs } from '../global-assets/director.ts';
 import { expiredVideoSubmission } from '../../shared/video-order-inputs.ts';
 import { refreshVideoRetry, restoreOrderFailure } from './restore-order-failure.ts';
 import { recoveryWarning, nodeFailure, VideoOrderConfirmationError } from './failure-summary.ts';
@@ -257,78 +259,6 @@ function resolveEditorShots(
     }
   }
   return matched.size ? clipNodeIds.map((_, i) => matched.get(i) ?? {}) : [];
-}
-
-function extractJsonObject(raw: string): unknown {
-  const trimmed = raw.trim();
-  const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
-  const candidate = fenced ? fenced[1].trim() : trimmed;
-  try {
-    return JSON.parse(candidate);
-  } catch {
-    const firstBrace = candidate.indexOf('{');
-    const lastBrace = candidate.lastIndexOf('}');
-    if (firstBrace !== -1 && lastBrace > firstBrace) {
-      return JSON.parse(candidate.slice(firstBrace, lastBrace + 1));
-    }
-    const firstBracket = candidate.indexOf('[');
-    const lastBracket = candidate.lastIndexOf(']');
-    if (firstBracket !== -1 && lastBracket > firstBracket) {
-      return JSON.parse(candidate.slice(firstBracket, lastBracket + 1));
-    }
-    throw new Error('Director LLM output did not contain valid JSON');
-  }
-}
-
-function parseShotsFromLlm(raw: string, shot: string): {
-  title?: string;
-  shots: ScriptShot[];
-} {
-  const parsed = extractJsonObject(raw) as
-    | { title?: string; shots?: Array<Record<string, unknown>> }
-    | Array<Record<string, unknown>>;
-
-  const rawShots = Array.isArray(parsed)
-    ? parsed
-    : Array.isArray(parsed?.shots)
-      ? parsed.shots
-      : [];
-
-  const shots: ScriptShot[] = rawShots.map((item, idx) => ({
-    id: String(item.id || `shot-${idx + 1}`),
-    index: Number(item.index ?? idx + 1),
-    title: String(item.title || `${shot} ${idx + 1}`),
-    scene: String(item.scene || item.description || item.visualPrompt || ''),
-    camera: item.camera ? String(item.camera) : undefined,
-    lighting: item.lighting ? String(item.lighting) : undefined,
-    characters: Array.isArray(item.characters)
-      ? item.characters.map(String)
-      : undefined,
-    visualPrompt: String(
-      item.visualPrompt || item.visual_prompt || item.scene || item.prompt || '',
-    ),
-    motionPrompt: item.motionPrompt
-      ? String(item.motionPrompt)
-      : item.motion_prompt
-        ? String(item.motion_prompt)
-        : undefined,
-    dialogue: item.dialogue ? String(item.dialogue) : undefined,
-    sfxPrompt: item.sfxPrompt
-      ? String(item.sfxPrompt)
-      : item.sfx_prompt
-        ? String(item.sfx_prompt)
-        : undefined,
-    durationSec: Math.max(2, Math.min(12, Number(item.durationSec ?? item.duration ?? 5) || 5)),
-  }));
-
-  if (shots.length === 0) {
-    throw new Error('No shots returned in director JSON');
-  }
-
-  return {
-    title: !Array.isArray(parsed) && parsed.title ? String(parsed.title) : undefined,
-    shots,
-  };
 }
 
 export { NodeValidationError };
@@ -1104,6 +1034,7 @@ export class WorkflowExecutor {
       promptSnippets.push(materialById.get(lock.paletteId)!.promptSnippet);
     }
 
+    if (project.assetSystemVersion === 2) return { promptSnippets, refImagePaths, pathMeta, missingMediaItems };
     const entitiesById = new Map(
       (project.entities ?? []).map((e) => [e.id, e]),
     );
@@ -1804,7 +1735,10 @@ export class WorkflowExecutor {
     const upstream = await this.collectUpstreamInputs(
       project, canvas, effectiveNode, plannedUpstreamNodeIds, canAccessProject, signal, implicit,
     );
-    const combinedPrompt = await this.composePrompt(effectiveNode,
+    const promptNode = project.assetSystemVersion === 2 && effectiveNode.data.presets?.characterIds?.length
+      ? { ...effectiveNode, data: { ...effectiveNode.data, presets: { ...effectiveNode.data.presets, characterIds: [] } } }
+      : effectiveNode;
+    const combinedPrompt = await this.composePrompt(promptNode,
       [...upstream.promptParts, ...(upstream.globalPlan?.promptSegments ?? [])]);
     const hasDirectOrMissingImage = upstream.directImagePaths.length > 0 || upstream.missingDirectImages.length > 0;
     const hasDirectOrMissingVideo = upstream.videoClipPaths.length > 0 || upstream.missingVideos.length > 0;
@@ -2469,10 +2403,11 @@ export class WorkflowExecutor {
           ).values(),
         );
         const upstreamRefImageNodeIds = upstreamRefNodes.map((n) => n.id);
-        const refNote =
+        const catalog = await directorCatalog(project, combinedPrompt);
+        const refNote = (catalog?.instructions ?? '') + (
           upstreamRefNodes.length > 0
             ? `\n\n已接入 ${upstreamRefNodes.length} 张视觉参考图（${upstreamRefNodes.map((n) => n.data.label).join('、')}），请在 visualPrompt 中保持画面风格、角色或主体设定与参考图一致。`
-            : '';
+            : '');
 
         const model = effectiveNode.data.model?.trim() || undefined;
         dispatched = !this.providers.checksDispatch;
@@ -2481,7 +2416,7 @@ export class WorkflowExecutor {
           model,
           conversationKey: options.conversationKey,
           providerId: effectiveNode.data.providerId,
-          prompt: `请作为 AI 导演把以下剧情拆解为 3 个紧凑、戏剧冲突强烈的分镜，并给出角色一致的英文视觉提示词与中文配音台词：\n\n${combinedPrompt}${refNote}\n\n严格返回 JSON：{"title":"短剧分镜","shots":[{"index":1,"title":"镜头标题","scene":"场景描述","camera":"镜头运动","visualPrompt":"consistent cinematic English prompt","motionPrompt":"dynamic I2V motion prompt","dialogue":"角色台词","durationSec":5}]}`,
+          prompt: `请作为 AI 导演把以下剧情拆解为 3 个紧凑、戏剧冲突强烈的分镜，并给出角色一致的英文视觉提示词与中文配音台词：\n\n${combinedPrompt}${refNote}\n\n严格返回 JSON：{"title":"短剧分镜","shots":[{"index":1,"title":"镜头标题","scene":"场景描述","camera":"镜头运动","visualPrompt":"consistent cinematic English prompt","motionPrompt":"dynamic I2V motion prompt","dialogue":"角色台词","durationSec":5${catalog ? ',"globalAssetSlots":[]' : ''}}]}`,
           systemPrompt:
             `你是 ${BRAND.displayName} AI 导演台。只返回严格合法的 JSON 对象，包含 title 和 shots 数组。`,
           responseFormatJson: true,
@@ -2492,7 +2427,7 @@ export class WorkflowExecutor {
         costUsd = res.costUsd ?? computeEstimatedCostUsd(res.model);
         trace.move('save');
         const names = await this.store.creationNames(options.locale);
-        const parsed = parseShotsFromLlm(res.text, names.shot);
+        const parsed = parseShotsFromLlm(res.text, names.shot, catalog);
         const shouldAutoWire =
           options.autoCreateWorkflow ?? effectiveNode.data.autoCreateWorkflow ?? true;
         updatePatch.scriptShots =
@@ -2512,7 +2447,7 @@ export class WorkflowExecutor {
             project.id,
             canvas.id,
             effectiveNode,
-            parsed.shots, names,
+            parsed.shots, names, await directorImageInputs(project, parsed.shots, upstreamRefNodes),
             upstreamRefImageNodeIds,
             revision,
           );
@@ -3500,7 +3435,7 @@ export class WorkflowExecutor {
     projectId: string, canvasId: string,
     directorNode: CanvasNode,
     shots: ScriptShot[], names: Awaited<ReturnType<ProjectStore['creationNames']>>,
-    upstreamRefImageNodeIds: string[],
+    imageInputs: Awaited<ReturnType<typeof directorImageInputs>>, upstreamRefImageNodeIds: string[],
     revision: ExecutionRevision,
   ): Promise<CanvasDocument> {
     const canvas = await this.store.getCanvas(projectId, canvasId);
@@ -3512,10 +3447,11 @@ export class WorkflowExecutor {
     const audioNodeIds: string[] = [];
 
     const aspectRatio = directorNode.data.aspectRatio ?? '9:16';
-    const [imgBinding, audBinding, shotVidBindings] = await Promise.all([
-      this.providers
-        .resolveNodeModelBinding?.({ nodeType: 'image', mode: 'text-to-image', aspectRatio })
-        .catch(() => undefined),
+    const uniqueInputs = [...new Map(imageInputs.map(input => [input.imageInputCount ?? 0, input])).values()];
+    const [bindings, audBinding, shotVidBindings] = await Promise.all([
+      Promise.all(uniqueInputs.map(input => this.providers.resolveNodeModelBinding?.({
+        nodeType: 'image', aspectRatio, ...input,
+      }).catch(() => undefined))),
       this.providers
         .resolveNodeModelBinding?.({
           nodeType: 'audio',
@@ -3539,9 +3475,10 @@ export class WorkflowExecutor {
       ),
     ]);
 
+    const imgBindings = imageInputs.map(input => bindings[uniqueInputs.findIndex(v => v.imageInputCount === input.imageInputCount)]);
     // Reserve preview space using the ratios actually selected by the model bindings.
     const gap = 96;
-    const image = getDefaultNodeDimensions('image', imgBinding?.reconciledParams?.aspectRatio ?? aspectRatio);
+    const image = getDefaultNodeDimensions('image', imgBindings[0]?.reconciledParams?.aspectRatio ?? aspectRatio);
     const videos = shotVidBindings.map(binding =>
       getDefaultNodeDimensions('video', binding?.reconciledParams?.aspectRatio ?? aspectRatio),
     );
@@ -3571,6 +3508,7 @@ export class WorkflowExecutor {
 
     for (let i = 0; i < shots.length; i++) {
       const shot = shots[i];
+      const imgBinding = imgBindings[i];
       const vidBinding = shotVidBindings[i];
       const y = baseY + i * rowStep;
       const imgId = `shot-img-${i + 1}-${randomUUID().slice(0, 4)}`;
@@ -3588,7 +3526,8 @@ export class WorkflowExecutor {
           nodeType: 'image',
           status: 'idle',
           prompt: shot.visualPrompt,
-          mode: 'text-to-image',
+          ...(shot.globalAssetSlots?.length && { globalAssetSlots: shot.globalAssetSlots }),
+          mode: imageInputs[i].mode,
           ...(imgBinding?.model ? { model: imgBinding.model } : {}),
           ...(imgBinding?.providerId ? { providerId: imgBinding.providerId } : {}),
           aspectRatio,

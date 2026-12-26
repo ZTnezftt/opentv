@@ -3,13 +3,15 @@ import RiCheckLine from 'open-design-ui/icons/check-line';
 import { Button } from 'open-design-ui/button';
 import { cn } from 'open-design-ui/cn';
 import { MATERIAL_CATEGORY_TABS, QUICK_PROMPT_TEMPLATES } from '@shared/material-presets';
-import type { MaterialCategory, MaterialPreset } from '@shared/types';
+import { ProjectCastPicker } from './ProjectCastPicker';
+import type { CanvasNode, MaterialCategory, MaterialPreset } from '@shared/types';
 import { useI18n } from '@/store/useI18n';
 import { MaterialVisualPreview } from '../common/MaterialVisualPreview';
 
 export type PresetsPopoverTab = MaterialCategory | 'quick';
 
 export interface DockPresetsPopoverContentProps {
+  projectNode?: CanvasNode;
   activeTab: PresetsPopoverTab;
   locale: string;
   allPresets: readonly MaterialPreset[];
@@ -32,6 +34,7 @@ function pickLocalizedText(locale: string, zhText: string, enText: string): stri
 }
 
 export const DockPresetsPopoverContent: React.FC<DockPresetsPopoverContentProps> = ({
+  projectNode,
   activeTab,
   locale,
   allPresets,
@@ -103,7 +106,7 @@ export const DockPresetsPopoverContent: React.FC<DockPresetsPopoverContentProps>
       </div>
 
       <div className="otv-dock-popover-scroll">
-        {activeTab === 'quick' ? (
+        {projectNode && activeTab === 'character' ? <ProjectCastPicker node={projectNode} /> : activeTab === 'quick' ? (
           QUICK_PROMPT_TEMPLATES.length > 0 ? (
             QUICK_PROMPT_TEMPLATES.map((tpl) => {
               const selected = matchedQuickPromptId === tpl.id;
@@ -165,7 +168,7 @@ export const DockPresetsPopoverContent: React.FC<DockPresetsPopoverContentProps>
         )}
       </div>
 
-      {activePresetCount > 0 && (
+      {activePresetCount > 0 && !(projectNode && activeTab === 'character') && (
         <div className="otv-dock-presets-footer" data-testid="dock-presets-footer">
           <span data-testid="dock-presets-selected-summary">
             {activePresetCount === 1

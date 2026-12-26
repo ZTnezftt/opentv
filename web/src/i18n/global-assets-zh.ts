@@ -1,4 +1,9 @@
 export const globalAssets = {
+    castHint: '为本镜选择人物或造型，再次点击可取消。',
+    castEmpty: '请先在项目资产库中添加人物。',
+    castFrame: '前往首帧选择人物与造型',
+    castNoFrame: '请在图片节点选择人物，并将它连接为视频首帧。',
+    castLoading: '正在加载人物…', castBase: '人物素体', castUnresolved: '移除失效引用',
     loadFailed: "加载项目资产库失败",
     checked: "已完成资产检查",
     checkFailed: "检查资产失败",

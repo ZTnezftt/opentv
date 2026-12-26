@@ -868,6 +868,8 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
   const userPresets = useAppStore((s) => s.userPresets);
   const projectAssets = useAppStore((s) => s.projectAssets);
   const activeCanvasId = useAppStore((s) => s.activeCanvasId);
+  const projectLibrary = useAppStore(s => s.getActiveProject()?.assetSystemVersion === 2);
+  const projectCast = projectLibrary ? node.data.globalAssetSlots?.filter(s => s.slot === 'lead' || s.slot === 'supporting').length ?? 0 : undefined;
   const projectAspectRatio = useAppStore(s => s.getActiveProject()?.aspectRatio);
   const activeProjectEntities = useAppStore((s) => s.getActiveProject()?.entities);
   const canvasMediaHealth = useAppStore((s) =>
@@ -1353,15 +1355,11 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
     setOpenPop(null);
   };
 
-  const categoryPresetCounts = useMemo(
-    () => getCategoryPresetCounts(node.data.presets),
-    [node.data.presets],
-  );
-
-  const activePresetCount = useMemo(
-    () => countSelectedPresets(node.data.presets),
-    [node.data.presets],
-  );
+  const visiblePresets = projectLibrary ? { ...node.data.presets, characterIds: [] } : node.data.presets;
+  const categoryPresetCounts = getCategoryPresetCounts(visiblePresets);
+  const activePresetCount = countSelectedPresets(visiblePresets);
+  const castCount = projectCast ?? categoryPresetCounts.character;
+  categoryPresetCounts.character = castCount;
 
   const isPresetSelected = (preset: MaterialPreset): boolean =>
     isPresetSelectedInNode(node.data.presets, preset.category, preset.id);
@@ -2202,7 +2200,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
     setOptimizing(true);
     try {
       const presetById = new Map(allPresets.map((p) => [p.id, p]));
-      const styleHints = getAllSelectedPresetIds(node.data.presets)
+      const styleHints = getAllSelectedPresetIds(visiblePresets)
         .map((id) => presetById.get(id))
         .filter((p): p is MaterialPreset => Boolean(p))
         .map((p) => (isZh ? p.name : p.nameEn));
@@ -2847,19 +2845,17 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
               )}
             </div>
 
-            {node.type === 'video' && !sync && pinnedVideoTools.character && (
+            {(node.type === 'video' || (node.type === 'image' && projectLibrary)) && !sync && pinnedVideoTools.character && (
               <Button
                 type="button"
                 variant="plain"
-                className={cn('otv-dock-add-ref-btn', (node.data.presets?.characterIds?.length ?? 0) > 0 && 'active')}
+                className={cn('otv-dock-add-ref-btn', castCount > 0 && 'active')}
                 data-dock-presets-trigger="true"
                 onClick={() => togglePresetsTab('character')}
               >
                 <RiUserAddLine size={12} aria-hidden="true" />
                 <span>{isZh ? '角色库' : 'Characters'}</span>
-                {(node.data.presets?.characterIds?.length ?? 0) > 0 && (
-                  <span className="otv-dock-count-dot">{node.data.presets?.characterIds?.length}</span>
-                )}
+                {castCount > 0 && <span className="otv-dock-count-dot">{castCount}</span>}
               </Button>
             )}
 
@@ -2921,6 +2917,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
                     dataTestId="dock-presets-popover"
                   >
                     <DockPresetsPopoverContent
+                      projectNode={projectLibrary ? node : undefined}
                       activeTab={openPop.tab}
                       locale={locale}
                       allPresets={allPresets}

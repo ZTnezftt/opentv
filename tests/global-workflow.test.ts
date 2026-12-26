@@ -264,3 +264,116 @@ test('a project with bindings and a lost primary index cannot silently start a b
   assert.equal(existsSync(ga.indexPath), false);
   assert.deepEqual((await store.getCanvas(project.id, canvas.id)).nodes[0].data.globalAssetSlots, slots);
 });
+
+test('V2 director binds visible project records in one call, without legacy cast or automatic look generation', async () => {
+  const { project, canvas, store, ga } = await fixture();
+  const ids = [project.id, canvas.id] as const;
+  await ga.upsertAsset(actor);
+  await ga.saveFile('black.png', png);
+  await ga.upsertLook({ ...white, id: 'black', name: 'black', key: 'Lin|black', refImage: 'black.png' });
+  await ga.upsertLook(white);
+  await ga.upsertAsset({ tier: 'scene', id: 'hall', name: 'Hall', description: 'ballroom' });
+  await ga.upsertAsset({ tier: 'character', id: 'chen', name: 'Chen', anchorPrompt: 'blue eyes' });
+  await store.updateProject(project.id, { entities: [{
+    kind: 'character', id: 'old', name: 'Lin', description: '', visualPrompt: 'legacy pink dress', refAssetPath: 'missing.png',
+  }] });
+  await store.addNode(...ids, { id: 'director', type: 'director', data: { prompt: 'Lin meets Chen at the Hall.' } });
+  const lock = { locked: true, characterIds: ['old'], stylePrompt: 'watercolor' };
+  await store.updateCanvas(...ids, { consistencyLock: lock });
+  const cast = [{ slot: 'lead', lookId: 'black' }, { slot: 'supporting', assetId: 'chen' }, { slot: 'scene', assetId: 'hall' }];
+  const shots = [cast, slots, []].map((globalAssetSlots, i) => ({
+    visualPrompt: 'shot ' + i, motionPrompt: 'motion ' + i, globalAssetSlots,
+  }));
+  let texts = 0;
+  const images: string[] = [];
+  const executor = new WorkflowExecutor(store, {
+    async generateText({ prompt }) {
+      texts++;
+      assert.match(prompt, /"lookId":"black"/);
+      assert.match(prompt, /"assetId":"hall"/);
+      assert.doesNotMatch(prompt, /black\.png|legacy pink dress/);
+      return { model: 'offline', text: JSON.stringify({ shots }) };
+    },
+    async generateImage(req) {
+      images.push(req.prompt);
+      assert.equal(req.imagePaths?.length, 1);
+      assert.deepEqual(await readFile(req.imagePaths![0]), png);
+      return { model: 'offline', outputs: [{ buffer: png, mimeType: 'image/png' }] };
+    },
+    async generateAudio() { throw new Error('unexpected audio'); },
+    async generateVideo() { throw new Error('unexpected video'); },
+  });
+  await executor.runNode(...ids, 'director');
+  const doc = await store.getCanvas(...ids);
+  const panels = doc.nodes.filter(n => n.id.startsWith('shot-img'));
+  assert.equal(texts, 1);
+  assert.equal(images.length, 0);
+  assert.deepEqual(doc.consistencyLock, { ...lock, characterIds: [] });
+  assert.deepEqual(panels.map(n => n.data.globalAssetSlots ?? []), [cast, slots, []]);
+  assert.deepEqual(panels.map(n => n.data.mode), ['image-to-image', 'text-to-image', 'text-to-image']);
+  assert.deepEqual(doc.nodes.find(n => n.id === 'director')?.data.scriptShots?.[0].globalAssetSlots, cast);
+  assert.equal((await ga.getLookById('white'))?.refImage, undefined);
+  await executor.runNode(...ids, panels[0].id);
+  assert.equal(images.length, 1);
+  assert.match(images[0], /watercolor/);
+  assert.match(images[0], /blue eyes/);
+  assert.match(images[0], /ballroom/);
+  assert.doesNotMatch(images[0], /legacy pink dress/);
+});
+
+test('director rejects invented or conflicting bindings before creating any nodes', async () => {
+  const { project, canvas, store, ga } = await fixture();
+  await ga.upsertAsset(actor);
+  await ga.upsertLook(white);
+  const ids = [project.id, canvas.id] as const;
+  await store.addNode(...ids, { id: 'd', type: 'director', data: { prompt: 'Lin' } });
+  for (const globalAssetSlots of [[{ slot: 'lead', lookId: 'invented' }], [...slots, { slot: 'lead', assetId: 'lin' }],
+    [{ slot: 'scene', assetId: 'lin' }], [{ slot: 'lead', assetId: 'lin', inlineText: 'mud' }]]) {
+    const executor = new WorkflowExecutor(store, {
+      generateText: async () => ({ model: 'offline', text: JSON.stringify({ shots: [{ visualPrompt: 'outside', globalAssetSlots }] }) }),
+    } as unknown as ProviderGatewayLike);
+    await assert.rejects(executor.runNode(...ids, 'd'), /invalid globalAssetSlots/);
+    assert.equal((await store.getCanvas(...ids)).nodes.length, 1);
+  }
+});
+
+test('project mode and selected cast reach the agent without reintroducing legacy roles', async () => {
+  const { buildTurnContext } = await import('../server/agents/turn-context.ts');
+  const { project, canvas } = await fixture();
+  const turn = buildTurnContext({
+    project: { ...project, entities: [{ id: 'old', name: 'Old cast', kind: 'character', description: '', visualPrompt: '' }] },
+    canvas: { ...canvas, nodes: [shot], consistencyLock: { locked: true, characterIds: ['old'], stylePrompt: 'ink' } },
+    mode: 'plan', query: 'Review the cast', references: [], selectedNodeIds: [shot.id],
+  });
+  const context = JSON.parse(turn.match(/<project_context>(.*)<\/project_context>/)![1]);
+  assert.equal(context.assetSystemVersion, 2);
+  assert.deepEqual(context.consistencyLock.characters, []);
+  assert.equal(context.consistencyLock.stylePrompt, 'ink');
+  const graph = JSON.parse(turn.match(/<workspace_context>(.*)<\/workspace_context>/)![1]);
+  assert.deepEqual(graph.nodes[0].globalAssetSlots, slots);
+});
+
+test('legacy Director ignores V2 fields and never reads the project library', async () => {
+  const { project, canvas, store, ga } = await fixture();
+  const ids = [project.id, canvas.id] as const;
+  await writeFile(path.join(project.rootDir, 'project.json'), JSON.stringify({ ...project, assetSystemVersion: 1 }));
+  await ga.ensureLayout();
+  await writeFile(ga.indexPath, 'not a library');
+  await store.addNode(...ids, { id: 'd', type: 'director', data: { prompt: 'An empty courtyard' } });
+  const executor = new WorkflowExecutor(store, {
+    async generateText({ prompt }) {
+      assert.doesNotMatch(prompt, /globalAssetSlots/);
+      const shots = [{ visualPrompt: 'Courtyard', globalAssetSlots: slots }];
+      return { model: 'offline', text: JSON.stringify({ shots }) };
+    },
+    async generateImage() { throw new Error('unexpected image'); },
+    async generateVideo() { throw new Error('unexpected video'); },
+    async generateAudio() { throw new Error('unexpected audio'); },
+  });
+  await executor.runNode(...ids, 'd');
+  const doc = await store.getCanvas(...ids);
+  const image = doc.nodes.find(n => n.type === 'image')!;
+  assert.equal(image.data.mode, 'text-to-image');
+  assert.equal(image.data.globalAssetSlots, undefined);
+  assert.equal(await readFile(ga.indexPath, 'utf8'), 'not a library');
+});

@@ -60,6 +60,8 @@ test('Studio sends the selected shot, local graph and prior user request to nati
       { id: 'out', source: 'shot-two', target: 'cut' },
     ],
   });
+  // This scenario exercises the legacy canvas-wide cast.
+  await writeFile(path.join(project.rootDir, 'project.json'), JSON.stringify({ ...project, assetSystemVersion: 1 }));
   await store.updateProject(project.id, {
     entities: [{ id: 'hero', kind: 'character', name: '星河', description: 'Lead', visualPrompt: 'Red coat' }],
   });

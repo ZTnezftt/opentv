@@ -1,8 +1,16 @@
 import { existsSync } from 'node:fs';
 import path from 'node:path';
-import type { ProjectMetadata } from '../../shared/types.ts';
+import type { CanvasDocument, ProjectMetadata } from '../../shared/types.ts';
 import { readProjectFile } from '../projects/schema.ts';
 import { GlobalAssetStore } from './store.ts';
+
+// Filter the execution view after revision calculation. A read must not rewrite
+// legacy locks, and planning, media checks and rendering must see the same cast.
+export function projectCanvas(project: ProjectMetadata, canvas: CanvasDocument): CanvasDocument {
+  const lock = canvas.consistencyLock;
+  if (project.assetSystemVersion !== 2 || !lock?.characterIds?.length) return canvas;
+  return { ...canvas, consistencyLock: { ...lock, characterIds: [] } };
+}
 
 // Infer once for an unversioned project. Reading alone must not create a library.
 export async function resolveAssetMode(project: ProjectMetadata): Promise<ProjectMetadata> {

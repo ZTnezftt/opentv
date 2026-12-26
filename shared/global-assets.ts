@@ -37,6 +37,9 @@ declare module './types.ts' {
   interface ProjectMetadata {
     assetSystemVersion?: 1 | 2;
   }
+  interface ScriptShot {
+    globalAssetSlots?: GlobalAssetSlotRef[];
+  }
   interface StoryEntity {
     identityPrompt?: string;
     initialOutfit?: string;

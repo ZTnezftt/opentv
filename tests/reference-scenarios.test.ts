@@ -138,6 +138,8 @@ describe('OpenDesign TV v2 Reference Scenarios (SC-01..SC-12)', () => {
       aspectRatio: '9:16',
     });
 
+    // Exercise the legacy entity lock on a V1 fixture. New projects use explicit library slots.
+    await writeFile(path.join(project.rootDir, 'project.json'), JSON.stringify({ ...project, assetSystemVersion: 1 }));
     // Save two dummy PNG frames and dummy MP4/WAV for mode routing tests
     const { ffmpeg, ffprobe } = await resolveMediaBinaries();
     assert.ok(ffmpeg && ffprobe);

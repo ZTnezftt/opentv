@@ -60,6 +60,7 @@ if (import.meta.main) {
     const assemble = tools.find(tool => tool.name === 'opentv_assemble_keyframe')!;
     const plan = await assemble.handler({ projectId: project.id, slots: [{ slot: 'lead', inlineText: 'Lead' }] }, deps);
     assert.equal(plan.projectId, project.id);
+    assert.equal(plan.assetSystemVersion, 2);
     assert.deepEqual(plan.promptSegments, ['Lead']);
   });
 }

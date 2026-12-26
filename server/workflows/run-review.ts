@@ -89,7 +89,7 @@ export async function captureRunInputs(store: ProjectStore, project: ProjectMeta
   return structuredClone({
     imageDigest: images.size ? digest([...images].sort()) : undefined,
     projectId: project.id, canvasId: canvas.id, nodeId: node.id, inputs, incoming,
-    aspectRatio: project.aspectRatio, entities: project.entities, lock: canvas.consistencyLock, files,
+    aspectRatio: project.aspectRatio, entities: project.assetSystemVersion === 2 ? undefined : project.entities, lock: canvas.consistencyLock, files,
   });
 }
 

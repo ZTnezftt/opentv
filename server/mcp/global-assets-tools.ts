@@ -25,14 +25,14 @@ export const GLOBAL_ASSETS_MCP_TOOL_CATEGORIES = {
 
 const projectInput = z.object({ projectId: z.string().min(1) });
 
-async function getProjectScopedStore(deps: McpDeps, projectId: string, readOnly: boolean): Promise<GlobalAssetStore> {
+async function getProjectScopedStore(deps: McpDeps, projectId: string, readOnly: boolean) {
   if (deps.canAccessProject && !deps.canAccessProject(projectId)) {
     throw new Error('Project not found.');
   }
   const project = await deps.projectStore.getProject(projectId);
   if (!readOnly && project.assetSystemVersion === 1) throw new Error('This project uses legacy material presets.');
   if (project.assetSystemVersion === 2 && await missingLibrary(project)) throw new Error(missingIndexMessage);
-  return new GlobalAssetStore(project.rootDir);
+  return { store: new GlobalAssetStore(project.rootDir), assetSystemVersion: project.assetSystemVersion };
 }
 
 function makeTool<Shape extends McpToolDefinition['inputShape']>(
@@ -56,10 +56,10 @@ function makeTool<Shape extends McpToolDefinition['inputShape']>(
     handler: async (args, deps) => {
       const { projectId } = projectInput.parse(args);
       const input = toolInput.parse(args);
-      const store = await getProjectScopedStore(deps, projectId, readOnlyHint);
+      const { store, assetSystemVersion } = await getProjectScopedStore(deps, projectId, readOnlyHint);
       const result = await run({ ...input, projectId }, store);
       if (!readOnlyHint) await syncCanvasStaleFlags(deps.projectStore, projectId, store);
-      return { projectId, ...result };
+      return { projectId, assetSystemVersion, ...result };
     },
   };
 }

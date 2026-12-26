@@ -49,6 +49,7 @@ function workspace(canvas: CanvasDocument, selected: Set<string>) {
         id, type, label: data.label?.slice(0, 120), status: data.status, model: data.model,
         providerId: data.providerId, aspectRatio: data.aspectRatio, resolution: data.resolution,
         durationSec: data.durationSec, generateAudio: data.generateAudio, voiceId: data.voiceId,
+        globalAssetSlots: data.globalAssetSlots?.slice(0, 12).map(({ slot, assetId, lookId }) => ({ slot, assetId, lookId })),
         activeTakeIndex: data.activeTakeIndex, outputAssetIds: data.outputAssets?.slice(0, 4).map(a => a.id),
       };
     }),
@@ -75,7 +76,7 @@ export function buildTurnContext(input: {
   const { project, canvas, mode, references, query } = input;
   const selected = new Set(input.selectedNodeIds);
   const lock = canvas.consistencyLock;
-  const characterIds = lock?.characterIds?.slice(0, 12) ?? [];
+  const characterIds = project.assetSystemVersion === 2 ? [] : lock?.characterIds?.slice(0, 12) ?? [];
   const rows = [
     '<opentv_turn>',
     element('environment', JSON.stringify({
@@ -83,7 +84,7 @@ export function buildTurnContext(input: {
       nodeCount: canvas.nodes.length, edgeCount: canvas.edges.length, mode,
     })),
     element('project_context', JSON.stringify({
-      name: project.name, kind: project.kind, aspectRatio: project.aspectRatio,
+      name: project.name, kind: project.kind, aspectRatio: project.aspectRatio, assetSystemVersion: project.assetSystemVersion,
       consistencyLock: lock && {
         locked: lock.locked, styleId: lock.styleId, paletteId: lock.paletteId, stylePrompt: lock.stylePrompt?.slice(0, 400),
         characters: characterIds.map(id => ({ id, name: project.entities?.find(e => e.id === id)?.name })),

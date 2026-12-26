@@ -1,4 +1,4 @@
-import { resolveAssetMode } from '../global-assets/mode.ts';
+import { projectCanvas, resolveAssetMode } from '../global-assets/mode.ts';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash, randomUUID } from 'node:crypto';
 import { settleVideoOrder } from './video-order.ts';
@@ -918,7 +918,7 @@ export class ProjectStore {
     await writeJsonAtomic(metaPath, project);
     await this.updateLinkedRecords(project.id, resolvedDir);
 
-    return { project, canvas: attachCanvasRevision(canvas) };
+    return { project, canvas: projectCanvas(project, attachCanvasRevision(canvas)) };
   }
 
   // ==================== MULTI-CANVAS CRUD ====================
@@ -959,7 +959,7 @@ export class ProjectStore {
     const absPath = path.join(project.rootDir, ref.file);
     const doc = await readProjectFile('canvas', absPath);
     doc.projectId = project.id;
-    return attachCanvasRevision(doc);
+    return projectCanvas(project, attachCanvasRevision(doc));
   }
 
   async createCanvas(
@@ -1131,7 +1131,7 @@ export class ProjectStore {
       updatedAt: now,
     });
 
-    return updated;
+    return projectCanvas(project, updated);
   }
 
   async mutateCanvas<T>(
